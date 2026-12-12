@@ -6,7 +6,8 @@
 // the same binary for `--version` and `login status`). It never writes trust,
 // never calls writeConfigValue and never backs anything up. Every failure
 // becomes `null` / `error` on the result; nothing here throws.
-import { execFile } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import type { Readable } from 'node:stream';
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODEX_MCP_SERVERS } from './codex-config.js';
@@ -33,6 +34,7 @@ export interface CodexProbe {
 
 const SPAWN_TIMEOUT_MS = 10_000;
 
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
@@ -41,20 +43,37 @@ function realOrSelf(path: string): string {
   try { return realpathSync(path); } catch { return path; }
 }
 
-/** Runs `bin args`; resolves the exit code and stdout, or null when it could not run at all. */
-function run(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<{ code: number; stdout: string } | null> {
+/**
+ * Runs `bin args` in its own process group. Resolves the exit code and stdout,
+ * or null when it could not run or did not finish in `timeoutMs`; on timeout the
+ * whole group is killed and nothing waits for it.
+ */
+function run(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, timeoutMs: number): Promise<{ code: number; stdout: string } | null> {
   return new Promise((resolve) => {
+    let child: ChildProcessByStdio<null, Readable, null>;
     try {
-      execFile(bin, args, { env, cwd, timeout: SPAWN_TIMEOUT_MS, encoding: 'utf8' }, (err, stdout) => {
-        if (!err) { resolve({ code: 0, stdout }); return; }
-        const code = (err as NodeJS.ErrnoException & { code?: unknown }).code;
-        // A numeric code is the process's own exit status; anything else (ENOENT, timeout kill) means it did not run.
-        const killed = (err as { killed?: boolean }).killed === true;
-        resolve(typeof code === 'number' && !killed ? { code, stdout: String(stdout) } : null);
-      });
+      child = spawn(bin, args, { env, cwd, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve(null);
+      return;
     }
+    let stdout = '';
+    let done = false;
+    const finish = (v: { code: number; stdout: string } | null): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      try { if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
+      child.stdout.destroy();
+      finish(null);
+    }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (c: string) => { stdout += c; });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => finish(code === null ? null : { code, stdout }));
   });
 }
 
@@ -70,9 +89,12 @@ export async function probeCodex(root: string, deps: CodexDeps = {}): Promise<Co
     version: null, loggedIn: null, projectTrusted: null, mcpServers: [], gateHooks: [], hookErrors: [],
   };
 
-  const v = await run(bin, ['--version'], env, root);
+  const spawnMs = deps.timeoutMs ?? SPAWN_TIMEOUT_MS;
+  const [v, login] = await Promise.all([
+    run(bin, ['--version'], env, root, spawnMs),
+    run(bin, ['login', 'status'], env, root, spawnMs),
+  ]);
   if (v && v.code === 0) probe.version = v.stdout.split('\n')[0]?.trim() || null;
-  const login = await run(bin, ['login', 'status'], env, root);
   if (login) probe.loggedIn = login.code === 0;
 
   try {

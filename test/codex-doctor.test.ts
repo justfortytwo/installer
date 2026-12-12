@@ -1,7 +1,7 @@
 // doctor, status, start and planServices on the Codex runtime. Unit tests inject
 // a CodexProbe; the default probe runs against the fake codex in test/fixtures.
 // Nothing here starts the real codex or touches the real ~/.codex.
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -9,6 +9,7 @@ import {
   runDoctorChecks, type CodexProbe, type CodexProject, type DoctorDeps,
 } from '../src/commands/doctor.js';
 import { probeCodex } from '../src/codex-probe.js';
+import { InvalidRuntimeError, readRuntimeSafe } from '../src/agent-check.js';
 import { statusLines } from '../src/commands/status.js';
 import { runStart } from '../src/commands/start.js';
 import { planServices, SERVICES } from '../src/runtime.js';
@@ -21,7 +22,7 @@ const goodProbe = (over: Partial<CodexProbe> = {}): CodexProbe => ({
   hookErrors: [], ...over,
 });
 const goodProject = (over: Partial<CodexProject> = {}): CodexProject => ({
-  bootFile: 'ok', schedulerWired: false, oneirosCheckpoint: false, gateCommand: CMD, ...over,
+  bootFile: 'ok', schedulerWired: false, oneirosCheckpoint: false, gateCommand: CMD, claudeHook: false, ...over,
 });
 const wiredGate = (over: Record<string, unknown> = {}) => ({
   hook: CMD, installed: true, manifest: true, allowlist: true, stale: false, patchTier: true, ...over,
@@ -101,12 +102,14 @@ describe('doctor on Codex: one test per check', () => {
     expect(r.by['codex mcp servers']!.ok).toBe(true);
   });
 
-  it('boot file: AGENTS.md missing or without the marker fails', async () => {
-    for (const bootFile of ['missing', 'unmarked'] as const) {
-      const r = await run({ codexProject: () => goodProject({ bootFile }) });
-      expect(r.by['boot file']).toMatchObject({ ok: false, required: true });
-      expect(r.ok).toBe(false);
-    }
+  it('boot file: AGENTS.md missing or without the marker fails, and says which', async () => {
+    let r = await run({ codexProject: () => goodProject({ bootFile: 'missing' }) });
+    expect(r.by['boot file']).toMatchObject({ ok: false, required: true, detail: 'missing: run `fortytwo runtime codex`' });
+    expect(r.ok).toBe(false);
+    r = await run({ codexProject: () => goodProject({ bootFile: 'unmarked' }) });
+    expect(r.by['boot file']).toMatchObject({ ok: false, required: true });
+    expect(r.by['boot file']!.detail).toBe("AGENTS.md is not Fortytwo's, so Codex does not load the Fortytwo boot file: move it aside and run `fortytwo runtime codex`");
+    expect(r.ok).toBe(false);
   });
 
   describe('safety gate', () => {
@@ -158,10 +161,21 @@ describe('doctor on Codex: one test per check', () => {
       expect(r.by['safety gate']!.detail).toMatch(/apply_patch/);
       expect(r.ok).toBe(true);
     });
-    it('gate not wired: warn-only off, never a failure', async () => {
+    const OFF = 'off: nothing checks Codex tool calls before they run (optional; `fortytwo gate on` switches it on)';
+    it('gate not wired: a warn row that says nothing gates Codex, never a failure', async () => {
       const r = await run({ gate: () => wiredGate({ hook: null }), codex: async () => goodProbe({ gateHooks: [] }) });
-      expect(r.by['safety gate']).toMatchObject({ ok: true, required: false });
+      expect(r.by['safety gate']).toMatchObject({ ok: false, required: false, detail: OFF });
       expect(r.ok).toBe(true);
+    });
+    it('gate wired only in .claude/settings.json: says that hook applies to Claude Code only', async () => {
+      const r = await run({ gate: () => wiredGate({ hook: null }), codexProject: () => goodProject({ claudeHook: true }) });
+      expect(r.by['safety gate']).toMatchObject({ ok: false, required: false });
+      expect(r.by['safety gate']!.detail).toBe(`${OFF} — the hook in .claude/settings.json applies to Claude Code only`);
+      expect(r.ok).toBe(true);
+    });
+    it('an unreadable gate state (broken .codex/hooks.json) is a required failure', async () => {
+      const d = await gateFail({ gate: () => wiredGate({ hook: null, error: 'Unexpected token in hooks.json' }) });
+      expect(d).toBe('the gate is OFF or cannot be checked: Unexpected token in hooks.json');
     });
   });
 
@@ -188,7 +202,7 @@ describe('doctor on Codex: one test per check', () => {
 
 describe('doctor: runtime value', () => {
   it('invalid FORTYTWO_RUNTIME: required `runtime` failure, the rest runs as Claude, nothing throws', async () => {
-    const r = await run({ agentRuntime: () => { throw new Error('FORTYTWO_RUNTIME must be "claude" or "codex", got "gpt"'); } });
+    const r = await run({ agentRuntime: () => { throw new InvalidRuntimeError('gpt'); } });
     expect(r.by['runtime']).toMatchObject({ ok: false, required: true });
     expect(r.by['runtime']!.detail).toBe('FORTYTWO_RUNTIME in .env is not valid ("gpt"): run `fortytwo runtime claude` or `fortytwo runtime codex`');
     expect(r.ok).toBe(false);
@@ -196,17 +210,43 @@ describe('doctor: runtime value', () => {
     expect(r.names).toContain('gate package compatibility');
   });
 
-  it('claude (or no runtime dep): exactly today\'s check names, no Codex rows, the probe is never called', async () => {
+  it('an unexpected read error is `cannot read .env`, not an invalid value', async () => {
+    const r = await run({ agentRuntime: () => { throw new Error('EISDIR: illegal operation on a directory, read'); } });
+    expect(r.by['runtime']).toMatchObject({ ok: false, required: true, detail: 'cannot read .env: EISDIR: illegal operation on a directory, read' });
+    expect(r.names).not.toContain('codex');
+  });
+
+  it('readRuntimeSafe returns a typed result for valid, invalid and unreadable', () => {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), 'ft-rt-')));
+    try {
+      delete process.env['FORTYTWO_RUNTIME'];
+      expect(readRuntimeSafe(d)).toEqual({ runtime: 'claude' });
+      writeFileSync(join(d, '.env'), 'FORTYTWO_RUNTIME=codex\n');
+      expect(readRuntimeSafe(d)).toEqual({ runtime: 'codex' });
+      writeFileSync(join(d, '.env'), 'FORTYTWO_RUNTIME=gpt\n');
+      expect(readRuntimeSafe(d)).toEqual({ invalid: 'gpt' });
+      rmSync(join(d, '.env'));
+      mkdirSync(join(d, '.env'));
+      expect(readRuntimeSafe(d)).toMatchObject({ unreadable: expect.stringMatching(/EISDIR/) });
+    } finally { rmSync(d, { recursive: true, force: true }); }
+  });
+
+  it('claude: the full results are identical to a run with the Codex deps absent, and the probe is never called', async () => {
     let called = false;
     const probe = async () => { called = true; return goodProbe(); };
-    const claude = await run({ agentRuntime: () => 'claude', codex: probe });
-    const absent = await run({ agentRuntime: undefined, codex: probe });
-    const TODAY = ['gate package compatibility', 'memory-mcp contract', 'fortytwo.compat', 'embedder model', 'db migrations',
-      'scheduler daemon', 'mcp extensions', 'scheduler tools', 'safety gate'];
-    expect(claude.names).toEqual(TODAY);
-    expect(absent.names).toEqual(TODAY);
+    const claude = await runDoctorChecks(deps({ agentRuntime: () => 'claude', codex: probe }));
+    const absent = await runDoctorChecks(deps({ agentRuntime: undefined, codex: undefined, codexProject: undefined }));
     expect(called).toBe(false);
-    expect(claude.by['safety gate']!.required).toBe(false);
+    expect(claude).toEqual(absent);
+    expect(claude.results.map((r) => r.name)).toEqual(['gate package compatibility', 'memory-mcp contract', 'fortytwo.compat', 'embedder model',
+      'db migrations', 'scheduler daemon', 'mcp extensions', 'scheduler tools', 'safety gate']);
+    // Pinned Claude details: these change only when the Claude wording changes on purpose.
+    const by = Object.fromEntries(claude.results.map((r) => [r.name, r]));
+    expect(by['safety gate']).toEqual({ name: 'safety gate', ok: true, required: false, detail: 'on' });
+    expect(by['gate package compatibility']).toEqual({ name: 'gate package compatibility', ok: true, required: true, detail: 'Gate package present; policySchema v1 compatible.' });
+    expect(by['embedder model']).toEqual({ name: 'embedder model', ok: true, required: false, detail: 'm present' });
+    expect(by['scheduler daemon']).toEqual({ name: 'scheduler daemon', ok: false, required: false, detail: 'scheduler daemon not running (no heartbeat found)' });
+    expect(claude.ok).toBe(true);
   });
 });
 
@@ -269,12 +309,15 @@ describe('fortytwo start', () => {
   let cwd0: string;
   let out = '';
   let err = '';
+  let inherited: string | undefined;
   const w0 = process.stdout.write.bind(process.stdout);
   const e0 = process.stderr.write.bind(process.stderr);
   beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'ft-start-')));
     cwd0 = process.cwd();
     process.chdir(dir);
+    inherited = process.env['FORTYTWO_RUNTIME'];
+    delete process.env['FORTYTWO_RUNTIME'];
     out = ''; err = '';
     (process.stdout as unknown as { write: (s: string) => boolean }).write = (s) => { out += s; return true; };
     (process.stderr as unknown as { write: (s: string) => boolean }).write = (s) => { err += s; return true; };
@@ -282,8 +325,14 @@ describe('fortytwo start', () => {
   afterEach(() => {
     process.stdout.write = w0; process.stderr.write = e0;
     process.chdir(cwd0);
-    delete process.env['FORTYTWO_RUNTIME'];
+    if (inherited === undefined) delete process.env['FORTYTWO_RUNTIME']; else process.env['FORTYTWO_RUNTIME'] = inherited;
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('refuses an unreadable .env with exit 1', async () => {
+    mkdirSync(join(dir, '.env'));
+    expect(await runStart([])).toBe(1);
+    expect(err).toMatch(/^start: cannot read \.env: EISDIR/);
   });
 
   it('refuses an invalid runtime with exit 1 and the shared message', async () => {
@@ -356,5 +405,43 @@ describe('probeCodex against the fake codex (read-only)', () => {
     const p = await probeCodex(root, { bin: join(dir, 'nope'), env: env() });
     expect(p).toMatchObject({ version: null, loggedIn: null, projectTrusted: null });
     expect(p.error).toBeTruthy();
+  });
+
+  it('an MCP entry with enabled = false is not counted', async () => {
+    writeFileSync(state, JSON.stringify({ projects: { [root]: { trust_level: 'trusted' } } }));
+    writeFileSync(join(root, '.codex', 'config.toml'),
+      '[mcp_servers.fortytwo-memory]\ndefault_tools_approval_mode = "approve"\n\n[mcp_servers.fortytwo-scheduler]\nenabled = false\n');
+    const p = await probeCodex(root, { bin, env: env() });
+    expect(p.mcpServers).toEqual(['fortytwo-memory']);
+  });
+
+  it('a look-alike hook from another layer (foreign sourcePath) is not a gate hook', async () => {
+    writeFileSync(state, JSON.stringify({ projects: { [root]: { trust_level: 'trusted' } } }));
+    const user = join(dir, 'user-hooks.json');
+    writeFileSync(user, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: CMD }] }] } }));
+    hooksJson('echo hi');
+    const p = await probeCodex(root, { bin, env: env({ FAKE_CODEX_USER_HOOKS: user }) });
+    expect(p.gateHooks).toEqual([]);
+  });
+
+  it('a project reached through a symlinked root still matches its hooks file (real paths)', async () => {
+    writeFileSync(state, JSON.stringify({ projects: { [root]: { trust_level: 'trusted' } } }));
+    hooksJson(CMD);
+    const link = join(dir, 'link');
+    symlinkSync(root, link);
+    const p = await probeCodex(link, { bin, env: env() });
+    expect(p.projectTrusted).toBe(true);
+    expect(p.gateHooks).toHaveLength(1);
+  });
+
+  it('a hung `--version` times out: version null within the limit, no process left, other probes still answer', async () => {
+    writeFileSync(state, JSON.stringify({ projects: { [root]: { trust_level: 'trusted' } } }));
+    const t0 = Date.now();
+    const p = await probeCodex(root, { bin, env: env({ FAKE_CODEX_VERSION_HANG: '1' }), timeoutMs: 600 });
+    expect(Date.now() - t0).toBeLessThan(4000);
+    expect(p.version).toBeNull();
+    expect(p.loggedIn).toBe(true);
+    expect(p.projectTrusted).toBe(true);
+    // afterEach asserts no fixture process is left.
   });
 });

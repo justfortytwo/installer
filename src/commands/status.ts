@@ -21,7 +21,7 @@ import { readRuntimeSafe } from '../agent-check.js';
 
 export interface StatusInput {
   /** The install's agent runtime (default claude), or the invalid FORTYTWO_RUNTIME value found. */
-  agentRuntime?: AgentRuntime | { invalid: string };
+  agentRuntime?: AgentRuntime | { invalid: string } | { unreadable: string };
   runtime: RuntimeState | null;
   schedulerHeartbeat: { pid: number; ts: string } | null;
   memoryConfigured: boolean;
@@ -38,7 +38,7 @@ export function statusLines(i: StatusInput): string[] {
   const lines: string[] = [];
   const rt = i.agentRuntime ?? 'claude';
   const agentName = rt === 'codex' ? 'Codex' : 'Claude Code';
-  lines.push(row('Runtime', typeof rt === 'string' ? rt : `invalid ("${rt.invalid}")`));
+  lines.push(row('Runtime', typeof rt === 'string' ? rt : 'invalid' in rt ? `invalid ("${rt.invalid}")` : `unreadable (${rt.unreadable})`));
   lines.push(row('Fortytwo', i.runtime ? `running (pid ${i.runtime.pid}, since ${i.runtime.startedAt})` : 'not running (start it with `fortytwo start`)'));
 
   const skippedTg = i.runtime?.skipped.find((s) => s.name === 'telegram');

@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEnvContent } from './init.js';
 import { gateOn } from '../gate.js';
-import { readRuntimeSafe, invalidRuntimeMessage } from '../agent-check.js';
+import { readRuntimeSafe, invalidRuntimeMessage, unreadableRuntimeMessage } from '../agent-check.js';
 import { buildServiceEnv, liveRuntime, planServices, supervise } from '../runtime.js';
 
 /** Read by @justfortytwo/runner's `claudeArgsFromEnv` in the bridge and the scheduler. */
@@ -89,8 +89,9 @@ export async function runStart(argv: string[]): Promise<number> {
     return 1;
   }
   const reading = readRuntimeSafe(root);
-  if ('invalid' in reading) {
-    process.stderr.write(`start: ${invalidRuntimeMessage(reading.invalid)}\n`);
+  if ('invalid' in reading || 'unreadable' in reading) {
+    const why = 'invalid' in reading ? invalidRuntimeMessage(reading.invalid) : unreadableRuntimeMessage(reading.unreadable);
+    process.stderr.write(`start: ${why}\n`);
     return 1;
   }
   const agent = reading.runtime;

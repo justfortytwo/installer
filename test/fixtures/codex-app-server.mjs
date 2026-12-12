@@ -6,6 +6,7 @@
 //                     nullerror: success replies that also carry `"error": null`
 // Extra argv after `app-server` is ignored (tests use it to tag the process for pgrep).
 //   FAKE_CODEX_LOGIN  exit code of `login status` (default 0)
+//   FAKE_CODEX_VERSION_HANG=1  `--version` never answers (the probe's timeout must end it)
 //   FAKE_CODEX_HOOKS_DISABLED=1  hooks/list reports every hook with enabled: false
 //   FAKE_CODEX_USER_HOOKS  path of a second hooks.json, listed as a user-level layer
 //                          (its own sourcePath and keys) whenever the project is trusted
@@ -15,7 +16,9 @@ import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
 
-if (argv[0] === '--version') {
+if (argv[0] === '--version' && process.env.FAKE_CODEX_VERSION_HANG === '1') {
+  await new Promise(() => setInterval(() => {}, 1000)); // never answers `--version`; only a signal ends it
+} else if (argv[0] === '--version') {
   process.stdout.write('codex-cli 0.172.0\n');
   process.exit(0);
 }
@@ -137,6 +140,7 @@ function configRead() {
         const header = /^\[mcp_servers\.("?)([^.\]"]+)\1\]\s*$/.exec(line);
         if (header) { current = header[2]; servers[current] = {}; continue; }
         if (/^\[/.test(line)) { current = null; continue; }
+        if (current && /^enabled\s*=\s*false\s*$/.test(line)) servers[current].enabled = false;
         if (current && /^default_tools_approval_mode\s*=\s*"approve"\s*$/.test(line)) {
           servers[current].default_tools_approval_mode = 'approve';
         }

@@ -18,8 +18,8 @@ import {
   satisfiesRange, fetchOllamaModels, readMigrationState, type MigrationState,
 } from '../engine.js';
 import { gateState, expectedCodexGateHook, MANIFEST_FILE, type GateState } from '../gate.js';
-import { AGENT_RUNTIME_ENV, type AgentRuntime } from '../agent.js';
-import { readRuntimeSafe, invalidRuntimeMessage } from '../agent-check.js';
+import type { AgentRuntime } from '../agent.js';
+import { readRuntimeSafe, invalidRuntimeMessage, unreadableRuntimeMessage, InvalidRuntimeError } from '../agent-check.js';
 import { probeCodex, type CodexProbe } from '../codex-probe.js';
 import { MANAGED_MARKER } from '../skills.js';
 import {
@@ -89,6 +89,8 @@ export interface CodexProject {
   oneirosCheckpoint: boolean;
   /** The hook command `fortytwo gate on` writes now; null when the gate is not wired or not installed. */
   gateCommand: string | null;
+  /** `.claude/settings.json` has the gate hook (which applies to Claude Code only). */
+  claudeHook: boolean;
 }
 
 /** Read the project facts the Codex checks need. */
@@ -104,8 +106,10 @@ export function readCodexProject(root: string = process.cwd()): CodexProject {
   } catch { /* no .mcp.json */ }
   let gateCommand: string | null = null;
   try { gateCommand = expectedCodexGateHook(root)?.command ?? null; } catch { /* gate state unreadable */ }
+  let claudeHook = false;
+  try { claudeHook = gateState(root, 'claude').hook !== null; } catch { /* unreadable settings */ }
   return {
-    bootFile, schedulerWired, gateCommand,
+    bootFile, schedulerWired, gateCommand, claudeHook,
     oneirosCheckpoint: existsSync(join(root, '.fortytwo', 'oneiros', 'checkpoint.json')),
   };
 }
@@ -294,8 +298,11 @@ async function checkCodexSafetyGate(deps: DoctorDeps, probe: CodexProbe, project
   const name = 'safety gate';
   const state = deps.gate?.();
   if (!state) return { name, ok: true, required: false, detail: 'not checked' };
-  if (state.error) return { name, ok: false, required: false, detail: `cannot tell: ${state.error}` };
-  if (state.hook === null) return { name, ok: true, required: false, detail: 'off (optional; turn on with `fortytwo gate on`)' };
+  if (state.error) return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${state.error}` };
+  if (state.hook === null) {
+    const claudeOnly = project.claudeHook ? ' — the hook in .claude/settings.json applies to Claude Code only' : '';
+    return { name, ok: false, required: false, detail: `off: nothing checks Codex tool calls before they run (optional; \`fortytwo gate on\` switches it on)${claudeOnly}` };
+  }
   if (probe.error) {
     return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${probe.error}` };
   }
@@ -341,7 +348,7 @@ function checkCodexRows(probe: CodexProbe, project: CodexProject): CheckResult[]
     : { name: 'codex mcp servers', ok: false, required: true, detail: `Codex has no ${missing.join(', ')}${why}: run \`fortytwo runtime codex\`` });
   results.push(project.bootFile === 'ok'
     ? { name: 'boot file', ok: true, required: true, detail: 'AGENTS.md present' }
-    : { name: 'boot file', ok: false, required: true, detail: project.bootFile === 'missing' ? 'AGENTS.md is missing: run `fortytwo runtime codex`' : `AGENTS.md has no "${MANAGED_MARKER}" marker: run \`fortytwo runtime codex\`` });
+    : { name: 'boot file', ok: false, required: true, detail: project.bootFile === 'missing' ? 'missing: run `fortytwo runtime codex`' : "AGENTS.md is not Fortytwo's, so Codex does not load the Fortytwo boot file: move it aside and run `fortytwo runtime codex`" });
   return results;
 }
 
@@ -435,12 +442,12 @@ async function checkSchedulerHeartbeat(deps: DoctorDeps): Promise<CheckResult> {
  */
 export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: CheckResult[]; ok: boolean }> {
   let runtime: AgentRuntime = 'claude';
-  let invalid: string | null = null;
+  let runtimeProblem: string | null = null;
   if (deps.agentRuntime) {
     try {
       runtime = deps.agentRuntime();
     } catch (e) {
-      invalid = /got "(.*)"$/.exec((e as Error).message)?.[1] ?? '';
+      runtimeProblem = e instanceof InvalidRuntimeError ? invalidRuntimeMessage(e.value) : unreadableRuntimeMessage((e as Error).message);
     }
   }
   const codex = runtime === 'codex' && deps.codex !== undefined;
@@ -452,7 +459,7 @@ export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: Chec
       probe = { version: null, loggedIn: null, projectTrusted: null, mcpServers: [], gateHooks: [], hookErrors: [], error: (e as Error).message };
     }
   }
-  const project: CodexProject = deps.codexProject?.() ?? { bootFile: 'missing', schedulerWired: false, oneirosCheckpoint: false, gateCommand: null };
+  const project: CodexProject = deps.codexProject?.() ?? { bootFile: 'missing', schedulerWired: false, oneirosCheckpoint: false, gateCommand: null, claudeHook: false };
 
   const results = await Promise.all([
     checkGate(deps),
@@ -466,7 +473,7 @@ export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: Chec
     probe ? checkCodexSafetyGate(deps, probe, project) : checkSafetyGate(deps),
   ]);
   if (probe) results.push(...checkCodexRows(probe, project), ...checkCodexTail(project));
-  if (invalid !== null) results.push({ name: 'runtime', ok: false, required: true, detail: invalidRuntimeMessage(invalid) });
+  if (runtimeProblem !== null) results.push({ name: 'runtime', ok: false, required: true, detail: runtimeProblem });
   const ok = results.every((r) => r.ok || !r.required);
   return { results, ok };
 }
@@ -504,7 +511,8 @@ export function defaultDoctorDeps(): DoctorDeps {
     gate: () => gateState(root, codexRuntime ? 'codex' : 'claude'),
     schedulerTools: () => readSchedulerTools(),
     agentRuntime: () => {
-      if ('invalid' in reading) throw new Error(`${AGENT_RUNTIME_ENV} must be "claude" or "codex", got "${reading.invalid}"`);
+      if ('invalid' in reading) throw new InvalidRuntimeError(reading.invalid);
+      if ('unreadable' in reading) throw new Error(reading.unreadable);
       return reading.runtime;
     },
     codex: () => probeCodex(root),
