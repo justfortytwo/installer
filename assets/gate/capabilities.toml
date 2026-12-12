@@ -82,6 +82,7 @@ files = [
   ".claude/settings.json",
   ".claude/settings.local.json",
   ".claude/hooks/",
+  ".codex/",
   "rules/bash-allowlist.jsonl",
   ".gate/",
   ".mcp.json",

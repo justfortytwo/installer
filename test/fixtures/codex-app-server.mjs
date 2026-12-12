@@ -7,6 +7,8 @@
 // Extra argv after `app-server` is ignored (tests use it to tag the process for pgrep).
 //   FAKE_CODEX_LOGIN  exit code of `login status` (default 0)
 //   FAKE_CODEX_HOOKS_DISABLED=1  hooks/list reports every hook with enabled: false
+//   FAKE_CODEX_USER_HOOKS  path of a second hooks.json, listed as a user-level layer
+//                          (its own sourcePath and keys) whenever the project is trusted
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -89,15 +91,22 @@ function trusted(state) {
 
 function hooksList() {
   const state = loadState();
-  const file = join(root, '.codex', 'hooks.json');
   const result = { cwd: root, hooks: [], warnings: [], errors: [] };
-  if (!trusted(state) || !existsSync(file)) return { data: [result] };
+  if (!trusted(state)) return { data: [result] };
+  const files = [[join(root, '.codex', 'hooks.json'), 'project']];
+  if (process.env.FAKE_CODEX_USER_HOOKS) files.push([process.env.FAKE_CODEX_USER_HOOKS, 'user']);
+  for (const [file, source] of files) listFile(state, file, source, result);
+  return { data: [result] };
+}
+
+function listFile(state, file, source, result) {
+  if (!existsSync(file)) return;
   let parsed;
   try {
     parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
     result.errors.push({ path: file, message: String(e.message) });
-    return { data: [result] };
+    return;
   }
   for (const [eventName, groups] of Object.entries(parsed.hooks ?? {})) {
     const event = eventName.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
@@ -109,12 +118,11 @@ function hooksList() {
         const trustStatus = stored === currentHash ? 'trusted' : stored ? 'modified' : 'untrusted';
         result.hooks.push({
           key, eventName: event, handlerType: 'command', command: hook.command ?? '',
-          enabled: process.env.FAKE_CODEX_HOOKS_DISABLED !== '1', trustStatus, currentHash, sourcePath: file, source: 'project',
+          enabled: process.env.FAKE_CODEX_HOOKS_DISABLED !== '1', trustStatus, currentHash, sourcePath: file, source,
         });
       });
     });
   }
-  return { data: [result] };
 }
 
 function configRead() {

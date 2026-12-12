@@ -69,13 +69,27 @@ function shellQuote(s: string): string {
  * another project, since the gate prefers it when set.
  */
 export function codexHookCommand(root: string, gateDir: string): string {
-  const script = join(resolve(gateDir), 'dist', HOOK_SCRIPT);
+  const resolved = join(resolve(gateDir), 'dist', HOOK_SCRIPT);
+  const script = existsSync(resolved) ? realpathSync(resolved) : resolved;
   return `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT=${shellQuote(realpathSync(root))} node ${shellQuote(script)} --runtime codex`;
 }
+
+type HandlerTest = (h: unknown) => boolean;
 
 function isGateHandler(h: unknown): boolean {
   const command = (h as HookHandler | null)?.command;
   return typeof command === 'string' && command.includes(HOOK_SCRIPT) && command.includes('gate');
+}
+
+/**
+ * The gate handler fortytwo writes in .codex/hooks.json: the package's
+ * `/dist/gate-hook.js` and a trailing `--runtime codex`. Stricter than the
+ * Claude test because on Codex a match is rewritten, so an owner's own
+ * `mygate-hook.js` must never match.
+ */
+function isCodexGateHandler(h: unknown): boolean {
+  const command = (h as HookHandler | null)?.command;
+  return typeof command === 'string' && command.endsWith(' --runtime codex') && command.includes(`/dist/${HOOK_SCRIPT}`);
 }
 
 function preToolUseGroups(settings: Settings): HookGroup[] {
@@ -86,18 +100,18 @@ function preToolUseGroups(settings: Settings): HookGroup[] {
 }
 
 /** The gate hook command wired in these settings, or null when there is none. */
-export function findGateHook(settings: Settings): string | null {
+export function findGateHook(settings: Settings, isOurs: HandlerTest = isGateHandler): string | null {
   for (const group of preToolUseGroups(settings)) {
     const handlers = Array.isArray(group?.hooks) ? (group.hooks as unknown[]) : [];
-    const hit = handlers.find(isGateHandler) as HookHandler | undefined;
+    const hit = handlers.find(isOurs) as HookHandler | undefined;
     if (hit) return hit.command as string;
   }
   return null;
 }
 
 /** Settings with the gate hook added (unchanged when one is already there). Input untouched. */
-export function withGateHook(settings: Settings, command: string): Settings {
-  if (findGateHook(settings) !== null) return settings;
+export function withGateHook(settings: Settings, command: string, isOurs: HandlerTest = isGateHandler): Settings {
+  if (findGateHook(settings, isOurs) !== null) return settings;
   const hooks = settings['hooks'];
   if (hooks !== undefined && (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks))) {
     throw new Error('"hooks" is not an object');
@@ -108,22 +122,58 @@ export function withGateHook(settings: Settings, command: string): Settings {
   return { ...settings, hooks: { ...(hooks as object | undefined), PreToolUse: [...((prior as unknown[]) ?? []), group] } };
 }
 
-/** Settings with every gate hook's command set to `command`, in place; other fields and hooks kept. Input untouched. */
-export function withReplacedGateHook(settings: Settings, command: string): Settings {
-  const current = findGateHook(settings);
-  if (current === null || current === command) return settings;
-  const groups = preToolUseGroups(settings).map((group) => (Array.isArray(group?.hooks)
-    ? { ...group, hooks: (group.hooks as unknown[]).map((h) => (isGateHandler(h) ? { ...(h as HookHandler), command } : h)) }
-    : group));
-  return { ...settings, hooks: { ...(settings['hooks'] as Record<string, unknown>), PreToolUse: groups } };
+/** Every Codex gate handler in PreToolUse, with its group's matcher. */
+function codexGateHandlers(hooks: Settings): { matcher: unknown; command: unknown }[] {
+  const found: { matcher: unknown; command: unknown }[] = [];
+  for (const group of preToolUseGroups(hooks)) {
+    const handlers = Array.isArray(group?.hooks) ? (group.hooks as unknown[]) : [];
+    for (const h of handlers) if (isCodexGateHandler(h)) found.push({ matcher: group.matcher, command: (h as HookHandler).command });
+  }
+  return found;
+}
+
+/** True when hooks.json holds exactly one gate handler, with `command`, in a `"*"` group. */
+function codexGateIsCanonical(hooks: Settings, command: string): boolean {
+  const found = codexGateHandlers(hooks);
+  return found.length === 1 && found[0]?.command === command && found[0]?.matcher === '*';
+}
+
+/**
+ * hooks.json with exactly one gate handler: `command`, in a group whose matcher
+ * is `"*"` (so every tool is gated). The first gate handler already in a `"*"`
+ * group is kept in place with the new command (its other fields kept); every
+ * other gate handler is removed, and a group left empty by that goes with it.
+ * Without a `"*"` gate handler a new `"*"` group is appended. Other hooks and
+ * groups stay as they are. Unchanged input is returned as is; input untouched.
+ */
+export function withCodexGateHook(hooks: Settings, command: string): Settings {
+  if (codexGateIsCanonical(hooks, command)) return hooks;
+  if (codexGateHandlers(hooks).length === 0) return withGateHook(hooks, command, isCodexGateHandler);
+  let kept = false;
+  const groups = preToolUseGroups(hooks)
+    .map((group) => {
+      if (!Array.isArray(group?.hooks)) return group;
+      const handlers: unknown[] = [];
+      for (const h of group.hooks as unknown[]) {
+        if (!isCodexGateHandler(h)) { handlers.push(h); continue; }
+        if (!kept && group.matcher === '*') {
+          kept = true;
+          handlers.push({ ...(h as HookHandler), command });
+        }
+      }
+      return { ...group, hooks: handlers };
+    })
+    .filter((group) => !Array.isArray(group?.hooks) || (group.hooks as unknown[]).length > 0);
+  if (!kept) groups.push({ matcher: '*', hooks: [{ type: 'command', command }] });
+  return { ...hooks, hooks: { ...(hooks['hooks'] as Record<string, unknown>), PreToolUse: groups } };
 }
 
 /** Settings with every gate hook removed; other hooks and settings are kept. Input untouched. */
-export function withoutGateHook(settings: Settings): Settings {
-  if (findGateHook(settings) === null) return settings;
+export function withoutGateHook(settings: Settings, isOurs: HandlerTest = isGateHandler): Settings {
+  if (findGateHook(settings, isOurs) === null) return settings;
   const groups = preToolUseGroups(settings)
     .map((group) => (Array.isArray(group?.hooks)
-      ? { ...group, hooks: (group.hooks as unknown[]).filter((h) => !isGateHandler(h)) }
+      ? { ...group, hooks: (group.hooks as unknown[]).filter((h) => !isOurs(h)) }
       : group))
     .filter((group) => !Array.isArray(group?.hooks) || (group.hooks as unknown[]).length > 0);
   const hooks = { ...(settings['hooks'] as Record<string, unknown>) };
@@ -204,7 +254,7 @@ export interface GateState {
   allowlist: boolean;
   /** Why the state could not be read (settings.json unreadable); the gate is then treated as off. */
   error?: string;
-  /** Codex only: the wired command is not the one `fortytwo gate on` would write now (moved project, old flag, gate missing). */
+  /** Codex only: the gate hook is not exactly one handler with the command `fortytwo gate on` would write now, under matcher "*" (moved project, old flag, gate missing, other matcher, duplicates). */
   stale?: boolean;
   /** Codex only: the manifest has an `"apply_patch"` line, so Codex file edits get their own tier. */
   patchTier?: boolean;
@@ -224,8 +274,9 @@ export function gateState(root: string, runtime: AgentRuntime = 'claude'): GateS
   }
   try {
     if (runtime === 'codex') {
-      state.hook = findGateHook(readCodexHooks(root));
-      state.stale = state.hook !== null && (gateDir === null || state.hook !== codexHookCommand(root, gateDir));
+      const hooks = readCodexHooks(root);
+      state.hook = findGateHook(hooks, isCodexGateHandler);
+      state.stale = state.hook !== null && (gateDir === null || !codexGateIsCanonical(hooks, codexHookCommand(root, gateDir)));
     } else {
       state.hook = findGateHook(readSettings(root));
     }
@@ -233,6 +284,17 @@ export function gateState(root: string, runtime: AgentRuntime = 'claude'): GateS
     state.error = (e as Error).message;
   }
   return state;
+}
+
+/**
+ * What `trustCodexProject` should trust: the hook command `fortytwo gate on`
+ * writes for this project, or null when the gate is not wired on Codex (or the
+ * gate package is missing), so no hook gets trusted.
+ */
+export function expectedCodexGateHook(root: string): { command: string } | null {
+  const gateDir = findSiblingDir(GATE_PKG, root);
+  if (gateDir === null || gateState(root, 'codex').hook === null) return null;
+  return { command: codexHookCommand(root, gateDir) };
 }
 
 /** True when the gate hook is wired for this project. Never throws. */
@@ -245,6 +307,8 @@ export interface GateChange {
   changed: boolean;
   /** Policy files created by this call (relative to the project root). */
   created: string[];
+  /** Codex only, set when true: an existing gate hook was rewritten rather than added. */
+  replaced?: boolean;
 }
 
 function copyIfAbsent(root: string, file: string, asset: string, created: string[]): void {
@@ -278,8 +342,9 @@ export function enableGate(root: string, runtime: AgentRuntime = 'claude'): Gate
 
 /**
  * Codex: refuse a gate too old for `--runtime codex`, then wire the hook in
- * .codex/hooks.json. A gate hook with another command (moved project, old
- * flag) is replaced in place. Trust is not handled here (codex-trust.ts).
+ * .codex/hooks.json as exactly one `"*"` handler (see withCodexGateHook): a
+ * stale, misplaced or duplicated gate hook is repaired. Trust is not handled
+ * here (codex-trust.ts).
  */
 function enableCodexGate(root: string, gateDir: string): GateChange {
   const version = readInstalledVersion(GATE_PKG, root);
@@ -288,20 +353,21 @@ function enableCodexGate(root: string, gateDir: string): GateChange {
   }
   const hooks = readCodexHooks(root);
   const command = codexHookCommand(root, gateDir);
-  const next = findGateHook(hooks) === null ? withGateHook(hooks, command) : withReplacedGateHook(hooks, command);
+  const existed = findGateHook(hooks, isCodexGateHandler) !== null;
+  const next = withCodexGateHook(hooks, command);
   // Policy first: a wired hook without a manifest denies every tool call.
   const created: string[] = [];
   copyIfAbsent(root, MANIFEST_FILE, 'capabilities.toml', created);
   copyIfAbsent(root, ALLOWLIST_FILE, 'bash-allowlist.jsonl', created);
   if (next !== hooks) writeCodexHooks(root, next);
-  return { changed: next !== hooks, created };
+  return next !== hooks && existed ? { changed: true, created, replaced: true } : { changed: next !== hooks, created };
 }
 
 /** Turn the gate off: remove its hook. The policy files and pending approvals stay (and, on Codex, its trust entries). */
 export function disableGate(root: string, runtime: AgentRuntime = 'claude'): GateChange {
   if (runtime === 'codex') {
     const hooks = readCodexHooks(root);
-    const next = withoutGateHook(hooks);
+    const next = withoutGateHook(hooks, isCodexGateHandler);
     if (next !== hooks) writeCodexHooks(root, next);
     return { changed: next !== hooks, created: [] };
   }

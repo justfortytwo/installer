@@ -16,7 +16,7 @@ import { readAgentRuntime, type AgentRuntime } from '../agent.js';
 import { trustCodexProject, type TrustReport } from '../codex-trust.js';
 import {
   ALLOWLIST_FILE, CODEX_HOOKS_FILE, MANIFEST_FILE, SETTINGS_FILE,
-  disableGate, enableGate, gateState, type GateChange, type GateState,
+  disableGate, enableGate, expectedCodexGateHook, gateState, type GateChange, type GateState,
 } from '../gate.js';
 import { liveRuntime } from '../runtime.js';
 
@@ -112,11 +112,16 @@ const trustFailed = (reason: string): string =>
 /** `gate on` for Codex: files first, then trust, then the usual notes. */
 async function codexOn(deps: GateDeps, change: GateChange): Promise<number> {
   for (const file of change.created) deps.out(`✓ wrote ${file}\n`);
-  if (change.changed) deps.out(`✓ safety gate on (hook added to ${CODEX_HOOKS_FILE})\n`);
+  if (change.changed) deps.out(`✓ safety gate on (hook ${change.replaced ? 'updated in' : 'added to'} ${CODEX_HOOKS_FILE})\n`);
   let report: TrustReport;
   try {
     report = await deps.trust();
   } catch (e) {
+    // A failure can come after the project trust write: say what was written.
+    const partial = (e as { report?: TrustReport }).report;
+    if (partial?.wroteProject) {
+      deps.err(`Codex now trusts this project (${partial.userConfig}; backup: ${partial.backup ?? 'none needed'})\n`);
+    }
     deps.err(trustFailed((e as Error).message));
     return 1;
   }
@@ -126,7 +131,7 @@ async function codexOn(deps: GateDeps, change: GateChange): Promise<number> {
   }
   const wrote = report.wroteProject || report.hooksTrusted.length > 0;
   deps.out(wrote
-    ? `✓ Codex trusts this project and the gate hook (${report.userConfig}; backup: ${report.backup ?? 'none'})\n`
+    ? `✓ Codex trusts this project and the gate hook (${report.userConfig}; backup: ${report.backup ?? 'none needed'})\n`
     : `✓ Codex already trusts this project and the gate hook (${report.userConfig})\n`);
   if (!deps.state().patchTier) deps.out(patchNote());
   if (!change.changed) {
@@ -202,7 +207,7 @@ export async function runGate(argv: string[]): Promise<number> {
     disable: () => disableGate(root, runtime),
     running: () => liveRuntime(root) !== null,
     runtime,
-    trust: () => trustCodexProject(root),
+    trust: () => trustCodexProject(root, expectedCodexGateHook(root)),
     out: (s) => { process.stdout.write(s); },
     err: (s) => { process.stderr.write(s); },
   }, argv);

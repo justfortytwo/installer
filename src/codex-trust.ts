@@ -9,13 +9,19 @@
 // ~/.codex/config.toml itself; it backs the file up once before the first write.
 //
 // Order matters: `hooks/list` shows a project's hooks only once the project is
-// trusted. Only the gate's own hook is ever trusted here, never another hook.
+// trusted. Only the gate's own hook is ever trusted here, by exact identity:
+// the command fortytwo wrote, on PreToolUse, from this project's
+// .codex/hooks.json. Any other hook that names the gate (a decoy in another
+// event, another command, another config layer) is never trusted and fails
+// the call, because trusting it would run something the owner did not ask for.
 
-import { realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import {
   backupUserConfig, codexUserConfigPath, listHooks, readEffectiveConfig, withCodex, writeConfigValue,
   type CodexDeps, type CodexHook, type CodexSession,
 } from './codex-app-server.js';
+import { CODEX_HOOKS_FILE } from './gate.js';
 
 export interface TrustReport {
   /** Codex trusts the project (already, or after this call). */
@@ -24,9 +30,9 @@ export interface TrustReport {
   wroteProject: boolean;
   /** Keys of the gate hooks this call wrote a trust entry for. */
   hooksTrusted: string[];
-  /** Keys of the gate hooks Codex lists as trusted and enabled after this call (empty: no gate hook listed). */
+  /** Key of the gate hook Codex lists as trusted and enabled after this call (empty when no hook was expected). */
   hooksListed: string[];
-  /** Backup of the user config made before the first write; null when nothing was written or there was no file. */
+  /** Backup of the user config made by this call; null when none was made (no write, no file, or an earlier backup exists). */
   backup: string | null;
   /** Codex's user config file, where the trust entries live. */
   userConfig: string;
@@ -42,9 +48,15 @@ export class CodexTrustError extends Error {
   }
 }
 
-/** The gate's Codex hook: its script plus the Codex flag (see gate.ts codexHookCommand). */
-export function isGateHook(h: { command: string }): boolean {
-  return h.command.includes('gate-hook.js') && h.command.includes('--runtime codex');
+/** Any hook that names the gate's hook script; only the exact expected one is ever trusted. */
+export function looksLikeGateHook(h: { command: string }): boolean {
+  return h.command.includes('gate-hook');
+}
+
+const isPreToolUse = (eventName: string): boolean => eventName.replace(/[_-]/g, '').toLowerCase() === 'pretooluse';
+
+function realOrSelf(path: string): string {
+  try { return realpathSync(path); } catch { return path; }
 }
 
 function projectTrustLevel(config: Record<string, unknown>, realRoot: string): unknown {
@@ -55,20 +67,45 @@ function projectTrustLevel(config: Record<string, unknown>, realRoot: string): u
   return (entry as Record<string, unknown>)['trust_level'];
 }
 
-/** Lists the gate hooks; throws on listing errors or a disabled gate hook. */
-async function listGateHooks(s: CodexSession, root: string, report: TrustReport): Promise<CodexHook[]> {
-  const { hooks, errors } = await listHooks(s, root);
+/**
+ * Lists the hooks and returns the one gate hook (exact identity). Throws on
+ * listing errors, on any other gate-looking hook, when the gate hook is not
+ * listed exactly once, or when it is disabled.
+ */
+async function listGateHook(
+  s: CodexSession, realRoot: string, command: string, report: TrustReport,
+): Promise<CodexHook> {
+  const { hooks, errors } = await listHooks(s, realRoot);
   if (errors.length > 0) throw new CodexTrustError(`Codex cannot read the project hooks (${errors.join('; ')})`, report);
-  const gate = hooks.filter(isGateHook);
-  const disabled = gate.filter((h) => !h.enabled);
-  if (disabled.length > 0) {
-    throw new CodexTrustError(`Codex lists the gate hook as disabled (${disabled.map((h) => h.key).join(', ')})`, report);
+  const hooksPath = realOrSelf(join(realRoot, CODEX_HOOKS_FILE));
+  const isOurs = (h: CodexHook): boolean =>
+    h.command === command && isPreToolUse(h.eventName) && realOrSelf(h.sourcePath) === hooksPath;
+  const decoys = hooks.filter((h) => !isOurs(h) && looksLikeGateHook(h));
+  if (decoys.length > 0) {
+    throw new CodexTrustError(
+      `another hook in ${CODEX_HOOKS_FILE} looks like the gate but is not the one Fortytwo wrote (${decoys.map((h) => h.key).join(', ')}); remove it, it was not trusted`,
+      report,
+    );
   }
-  return gate;
+  const ours = hooks.filter(isOurs);
+  if (ours.length === 0) throw new CodexTrustError(`Codex does not list the gate hook from ${CODEX_HOOKS_FILE}`, report);
+  if (ours.length > 1) throw new CodexTrustError(`Codex lists the gate hook more than once (${ours.map((h) => h.key).join(', ')})`, report);
+  const hook = ours[0]!;
+  if (!hook.enabled) throw new CodexTrustError(`Codex lists the gate hook as disabled (${hook.key})`, report);
+  return hook;
 }
 
-/** Trusts the project, then every gate hook that is untrusted or modified; re-lists and throws if one is still not trusted. */
-export function trustCodexProject(root: string, deps: CodexDeps = {}): Promise<TrustReport> {
+/**
+ * Trusts the project, then the gate hook whose command is exactly
+ * `expected.command` (gate.ts expectedCodexGateHook) when it is untrusted or
+ * modified; re-lists and throws unless that hook is trusted and enabled.
+ * `expected` null (gate not wired): project trust only, no hook is trusted.
+ */
+export function trustCodexProject(
+  root: string,
+  expected: { command: string } | null,
+  deps: CodexDeps = {},
+): Promise<TrustReport> {
   const env = deps.env ?? process.env;
   const realRoot = realpathSync(root);
   const report: TrustReport = {
@@ -78,8 +115,12 @@ export function trustCodexProject(root: string, deps: CodexDeps = {}): Promise<T
   let backedUp = false;
   const beforeWrite = (): void => {
     if (backedUp) return;
-    report.backup = backupUserConfig(env);
     backedUp = true;
+    // backupUserConfig returns an older backup when one exists; report only one made now.
+    const dir = dirname(report.userConfig);
+    const before = new Set(existsSync(dir) ? readdirSync(dir) : []);
+    const made = backupUserConfig(env);
+    report.backup = made !== null && !before.has(basename(made)) ? made : null;
   };
 
   return withCodex(realRoot, async (s) => {
@@ -90,23 +131,20 @@ export function trustCodexProject(root: string, deps: CodexDeps = {}): Promise<T
       report.wroteProject = true;
     }
     report.projectTrusted = true;
+    if (expected === null) return report;
 
-    for (const hook of await listGateHooks(s, realRoot, report)) {
-      if (hook.trustStatus === 'trusted') continue;
+    const hook = await listGateHook(s, realRoot, expected.command, report);
+    if (hook.trustStatus !== 'trusted') {
       beforeWrite();
       await writeConfigValue(s, `hooks.state.${JSON.stringify(hook.key)}.trusted_hash`, hook.currentHash);
       report.hooksTrusted.push(hook.key);
     }
 
-    const after = await listGateHooks(s, realRoot, report);
-    const untrusted = after.filter((h) => h.trustStatus !== 'trusted');
-    if (untrusted.length > 0) {
-      throw new CodexTrustError(
-        `Codex still does not trust the gate hook (${untrusted.map((h) => `${h.key}: ${h.trustStatus}`).join(', ')})`,
-        report,
-      );
+    const after = await listGateHook(s, realRoot, expected.command, report);
+    if (after.trustStatus !== 'trusted') {
+      throw new CodexTrustError(`Codex still does not trust the gate hook (${after.key}: ${after.trustStatus})`, report);
     }
-    report.hooksListed = after.map((h) => h.key);
+    report.hooksListed = [after.key];
     return report;
   }, deps);
 }

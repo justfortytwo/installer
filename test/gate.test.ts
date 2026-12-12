@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ALLOWLIST_FILE, CODEX_HOOKS_FILE, MANIFEST_FILE, MIN_CODEX_GATE, SETTINGS_FILE,
-  codexHookCommand, disableGate, enableGate, findGateHook, gateAssetsDir, gateOn, gateState, hookCommand,
+  codexHookCommand, disableGate, enableGate, expectedCodexGateHook, findGateHook, gateAssetsDir, gateOn, gateState, hookCommand,
   withGateHook, withoutGateHook,
 } from '../src/gate.js';
 import { performGate, type GateDeps } from '../src/commands/gate.js';
@@ -142,7 +142,7 @@ describe('shipped policy', () => {
     expect(manifest).not.toMatch(/^"mcp__fortytwo-scheduler__\*"/m);
     expect(manifest).toMatch(/^"Skill" = "internal"$/m);
     expect(manifest).toMatch(/^"apply_patch" = "internal"$/m);
-    for (const f of [SETTINGS_FILE, '.claude/policy/', ALLOWLIST_FILE, '.gate/', '.mcp.json', '.env', 'state/', 'node_modules/', '.git', '.git/']) {
+    for (const f of ['.codex/', SETTINGS_FILE, '.claude/policy/', ALLOWLIST_FILE, '.gate/', '.mcp.json', '.env', 'state/', 'node_modules/', '.git', '.git/']) {
       expect(manifest).toContain(`"${f}",`);
     }
     expect(manifest).toMatch(/^outside_project = true$/m);
@@ -303,7 +303,7 @@ describe('the gate on Codex: files', () => {
     const { root, cmd } = codex();
     mkdirSync(join(root, '.codex'));
     const mine = { matcher: 'Bash', hooks: [{ type: 'command', command: 'mine.sh' }] };
-    const old = `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/old' node '/old/gate-hook.js' --runtime codex`;
+    const old = `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/old' node '/old/dist/gate-hook.js' --runtime codex`;
     writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({
       other: 1,
       hooks: { PreToolUse: [mine, { matcher: '*', hooks: [{ type: 'command', command: old, timeout: 30 }] }], Stop: [{ hooks: [] }] },
@@ -315,6 +315,79 @@ describe('the gate on Codex: files', () => {
       hooks: { PreToolUse: [mine, { matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 30 }] }], Stop: [{ hooks: [] }] },
     });
     expect(gateState(root, 'codex').stale).toBe(false);
+  });
+
+  it('says when a stale hook was replaced', () => {
+    const { root } = codex();
+    mkdirSync(join(root, '.codex'));
+    const old = `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/old' node '/old/dist/gate-hook.js' --runtime codex`;
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: old }] }] } }));
+    expect(enableGate(root, 'codex')).toMatchObject({ changed: true, replaced: true });
+  });
+
+  it('moves a gate hook under another matcher into its own "*" group', () => {
+    const { root, cmd } = codex();
+    mkdirSync(join(root, '.codex'));
+    const mine = { type: 'command', command: 'mine.sh' };
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [mine, { type: 'command', command: cmd }] }] },
+    }));
+    expect(gateState(root, 'codex')).toMatchObject({ hook: cmd, stale: true });
+    expect(enableGate(root, 'codex').changed).toBe(true);
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [
+      { matcher: 'Bash', hooks: [mine] },
+      { matcher: '*', hooks: [{ type: 'command', command: cmd }] },
+    ] } });
+    expect(gateState(root, 'codex').stale).toBe(false);
+  });
+
+  it('leaves exactly one gate hook when there are several', () => {
+    const { root, cmd } = codex();
+    mkdirSync(join(root, '.codex'));
+    const old = `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/old' node '/old/dist/gate-hook.js' --runtime codex`;
+    const mine = { type: 'command', command: 'mine.sh' };
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({
+      hooks: { PreToolUse: [
+        { matcher: '*', hooks: [{ type: 'command', command: old }, mine] },
+        { matcher: '*', hooks: [{ type: 'command', command: cmd }] },
+      ] },
+    }));
+    expect(gateState(root, 'codex').stale).toBe(true);
+    enableGate(root, 'codex');
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [
+      { matcher: '*', hooks: [{ type: 'command', command: cmd }, mine] },
+    ] } });
+    expect(gateState(root, 'codex').stale).toBe(false);
+    // Two copies of the expected command collapse to one as well.
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({
+      hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd }, { type: 'command', command: cmd }] }] },
+    }));
+    expect(gateState(root, 'codex').stale).toBe(true);
+    enableGate(root, 'codex');
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd }] }] } });
+  });
+
+  it("never rewrites or removes an owner's hook that only looks like the gate", () => {
+    const { root, cmd } = codex();
+    mkdirSync(join(root, '.codex'));
+    const owner = { matcher: '*', hooks: [{ type: 'command', command: 'node mygate-hook.js --runtime codex' }] };
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({ hooks: { PreToolUse: [owner] } }));
+    expect(gateState(root, 'codex').hook).toBeNull();
+    expect(expectedCodexGateHook(root)).toBeNull();
+    enableGate(root, 'codex');
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [owner, { matcher: '*', hooks: [{ type: 'command', command: cmd }] }] } });
+    expect(expectedCodexGateHook(root)).toEqual({ command: cmd });
+    disableGate(root, 'codex');
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [owner] } });
+    expect(disableGate(root, 'codex').changed).toBe(false);
+  });
+
+  it('realpaths the gate script', () => {
+    const { root } = codex();
+    const target = join(root, 'node_modules', '@justfortytwo', 'gate');
+    const link = join(root, 'linked-gate');
+    symlinkSync(target, link);
+    expect(codexHookCommand(root, link)).toBe(codexHookCommand(root, target));
   });
 
   it('never overwrites an unparseable hooks.json, and refuses a symlinked one', () => {
@@ -383,6 +456,19 @@ describe('fortytwo gate (command) on Codex', () => {
     const r = await run(['on'], { state: () => ({ ...onState, patchTier: false }) });
     expect(r.code).toBe(0);
     expect(r.out).toContain(`! ${MANIFEST_FILE} has no "apply_patch" line: every Codex file edit will wait for approval. Add \`"apply_patch" = "internal"\` next to Write/Edit to let workspace edits through.\n`);
+  });
+
+  it('on: says "hook updated" when a stale hook was replaced', async () => {
+    const r = await run(['on'], { enable: () => ({ changed: true, created: [], replaced: true }) });
+    expect(r.out).toContain('✓ safety gate on (hook updated in .codex/hooks.json)\n');
+  });
+
+  it('on: says the project is now trusted when trust fails after that write', async () => {
+    const report = { ...okTrust, hooksTrusted: [], hooksListed: [], backup: null };
+    const r = await run(['on'], { trust: async () => { throw Object.assign(new Error('boom'), { report }); } });
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('Codex now trusts this project (/h/config.toml; backup: none needed)\n'
+      + '! the hook is written but Codex does not trust it yet, so the gate is OFF: boom. Fix it and run `fortytwo gate on` again.\n');
   });
 
   it('on: says the gate is OFF and exits 1 when Codex does not trust the hook', async () => {
