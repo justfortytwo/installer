@@ -52,6 +52,7 @@ src/
     schedules.ts    `fortytwo schedules`: list/ask/--set the built-in schedule choice (performSchedules with injected deps)
 test/               vitest suites (*.test.ts), incl. e2e.test.ts
   setup-codex-guard.ts   vitest setupFiles entry (vitest.config.ts): CODEX_BIN and CODEX_HOME forced to temp paths for every test file
+  global-codex-guard.ts  vitest globalSetup: the run's parent temp dir for those paths, removed when the run ends
   helpers/codex.ts, fixtures/codex-app-server.mjs   fake `codex` launcher + app-server fixture used by every Codex test
   codex-real.test.ts   opt-in against the real codex: `FORTYTWO_REAL_CODEX=1 npx vitest run test/codex-real.test.ts` (skipped by default; needs codex on PATH, no login)
 .github/workflows/ci.yml   delegates to justfortytwo/.github node-ci.yml
@@ -61,7 +62,7 @@ test/               vitest suites (*.test.ts), incl. e2e.test.ts
 
 - `npm ci`: install dev dependencies (typescript, @types/node, vitest). The package has **no runtime dependencies**.
 - `npm run build`: runs `tsc -p tsconfig.json`, compiling `src/` to `dist/` (gitignored).
-- `npm test`: runs `vitest run`. `vitest.config.ts` only adds the setup file `test/setup-codex-guard.ts` (not compiled: `tsconfig.json` includes `src/` only; not shipped: not in `files`). To run one file: `npx vitest run test/doctor.test.ts`.
+- `npm test`: runs `vitest run`. `vitest.config.ts` only adds the Codex guard (`test/global-codex-guard.ts`, `test/setup-codex-guard.ts`) (not compiled: `tsconfig.json` includes `src/` only; not shipped: not in `files`). To run one file: `npx vitest run test/doctor.test.ts`.
 - `prepublishOnly` runs the build.
 - No lint or format script is configured.
 

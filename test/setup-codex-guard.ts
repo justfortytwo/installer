@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { afterAll } from 'vitest';
 
 if (!process.env.FORTYTWO_REAL_CODEX) {
-  const guardDir = mkdtempSync(join(tmpdir(), 'ft-codex-guard-'));
+  // Inside the run's parent dir (test/global-codex-guard.ts), removed when the run ends.
+  const guardDir = mkdtempSync(join(process.env.FORTYTWO_CODEX_GUARD_ROOT || tmpdir(), 'ft-codex-guard-'));
   const codexHome = join(guardDir, 'codex-home');
   mkdirSync(codexHome);
   process.env.CODEX_BIN = join(guardDir, 'no-such-codex');
