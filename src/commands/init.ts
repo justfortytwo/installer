@@ -27,6 +27,7 @@ import { reconcileOneiros, removeOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { applyRuntimeSurface } from '../surface.js';
 import { finishGateCarry, startGateCarry } from '../gate-carry.js';
+import { codexNothingToStart, codexStartsNothing } from '../runtime.js';
 import {
   applySchedulesFlag, askSchedules, initialScheduleTimezone, loadScheduleOptions, schedulesReport, type ScheduleChoice,
 } from '../schedules.js';
@@ -585,8 +586,10 @@ export async function resolveOllamaBaseUrl(opts: {
  * Telegram is optional: its bridge only starts with TELEGRAM_BOT_TOKEN, so say
  * so here rather than let `start` skip it silently.
  */
-export function nextSteps(o: { hasBotToken: boolean; allowedChatIds?: string; cmd?: string }): string[] {
+export function nextSteps(o: { hasBotToken: boolean; allowedChatIds?: string; cmd?: string; codexNothingToStart?: boolean }): string[] {
   const cmd = o.cmd ?? 'fortytwo';
+  // On Codex with no service for `start` to run, say what is true instead.
+  if (o.codexNothingToStart) return ['', `Fortytwo is ready for Codex: open Codex in this folder. ${codexNothingToStart(cmd)}`];
   const lines = ['', 'Fortytwo is ready.', '', 'Start it with:', `  ${cmd} start`, ''];
   if (!o.hasBotToken) {
     lines.push('To use Telegram, first set TELEGRAM_BOT_TOKEN in .env (create a bot with @BotFather).');
@@ -802,6 +805,7 @@ export async function runInit(argv: string[]): Promise<number> {
     cmd: shim.cmd,
     hasBotToken: !!opts.secrets.TELEGRAM_BOT_TOKEN,
     allowedChatIds: opts.secrets.ALLOWED_CHAT_IDS,
+    codexNothingToStart: agentRuntime === 'codex' && codexStartsNothing(root),
   }).join('\n') + '\n');
   return carried && !carried.ok ? 1 : 0;
 }

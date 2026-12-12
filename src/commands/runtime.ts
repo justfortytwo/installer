@@ -8,8 +8,9 @@
 // unchanged, so it can repair): it refreshes the boot file and the skills for
 // the chosen runtime from the saved identity, then writes the Codex config
 // surface (../surface.ts). Switching back to claude writes nothing Codex-specific
-// and leaves .codex/ and Codex's trust entries where they are.
-// The running assistant picks the change up after a restart.
+// and leaves .codex/ and Codex's trust entries where they are. A safety gate
+// that is on for the runtime being left is switched on for the new one
+// (../gate-carry.ts). A switch is refused while `fortytwo start` is running.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ import { reconcileSkills, skillsReport } from '../skills.js';
 import { readIdentity } from '../state.js';
 import { applyRuntimeSurface } from '../surface.js';
 import { finishGateCarry, startGateCarry } from '../gate-carry.js';
-import { liveRuntime } from '../runtime.js';
+import { codexNothingToStart, codexStartsNothing, liveRuntime } from '../runtime.js';
 
 const USAGE = `fortytwo runtime [claude|codex]
 
@@ -33,7 +34,7 @@ Show or change the agent runtime Fortytwo drives.
   claude         Use Claude Code.
   codex          Use OpenAI Codex CLI.
 
-Saved as ${AGENT_RUNTIME_ENV} in .env. Restart Fortytwo after changing it.
+Saved as ${AGENT_RUNTIME_ENV} in .env. Stop Fortytwo (\`fortytwo stop\`) before changing it.
 `;
 
 export interface RuntimeDeps {
@@ -43,6 +44,8 @@ export interface RuntimeDeps {
   saved: () => string | undefined;
   /** True while `fortytwo start` runs for this project (liveRuntime). */
   running: () => boolean;
+  /** True when `fortytwo start` on runtime `r` would run no service here (only asked for codex). */
+  startsNothing: (r: AgentRuntime) => boolean;
   save: (r: AgentRuntime) => void;
   /** `from` is the runtime saved before this command (undefined when it could not be read). */
   apply: (r: AgentRuntime, from: AgentRuntime | undefined) => Promise<{ lines: string[]; ok: boolean }>;
@@ -92,7 +95,11 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
   for (const line of result.lines) deps.out(`${line}\n`);
   if (!result.ok) return 1;
   deps.out(before !== arg ? `✓ runtime set to ${arg}\n` : `Runtime is already ${arg}.\n`);
-  if (before !== arg) deps.out('Restart Fortytwo to apply.\n');
+  if (before !== arg) {
+    deps.out(arg === 'codex' && deps.startsNothing(arg)
+      ? `Open Codex in this folder. ${codexNothingToStart()}\n`
+      : 'Restart Fortytwo to apply.\n');
+  }
   if (shell && shell !== arg) {
     deps.out(`! ${AGENT_RUNTIME_ENV}=${shell} is set in this shell and overrides .env; unset it or commands run here keep using ${shell}.\n`);
   }
@@ -186,6 +193,7 @@ export async function runRuntime(argv: string[]): Promise<number> {
   return performRuntime({
     shell: () => process.env[AGENT_RUNTIME_ENV],
     running: () => liveRuntime(root) !== null,
+    startsNothing: (r) => r === 'codex' && codexStartsNothing(root),
     saved: () => (existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), AGENT_RUNTIME_ENV) : undefined),
     save: (r) => {
       const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';

@@ -394,6 +394,16 @@ describe('e2e: codex runtime surface', () => {
     expect(out).toContain('✓ wrote .codex/config.toml (fortytwo MCP servers)');
     expect(out).toContain('✓ Codex trusts this project');
     expect(out).toContain('! Oneiros (nightly memory consolidation) is off on Codex: Codex cannot run it isolated.');
+    expect(out).toContain('Fortytwo is ready for Codex: open Codex in this folder. `fortytwo start` has nothing to run on Codex in this release (Telegram and the scheduler need a later Fortytwo release).\n');
+    expect(out).not.toContain('Start it with:');
+  });
+
+  it('runtime codex ends with what is true on Codex, not "Restart Fortytwo to apply"', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    const { code, out } = await quiet(() => runRuntimeCmd(['codex']));
+    expect(code).toBe(0);
+    expect(out).toContain('✓ runtime set to codex\nOpen Codex in this folder. `fortytwo start` has nothing to run on Codex in this release (Telegram and the scheduler need a later Fortytwo release).\n');
+    expect(out).not.toContain('Restart Fortytwo to apply.');
   });
 
   it('init on Codex still exits 0 and prints the trust problem when codex is missing', async () => {

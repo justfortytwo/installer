@@ -20,6 +20,7 @@ import type { EventEmitter } from 'node:events';
 import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { findSiblingDir } from './engine.js';
+import { parseEnvContent } from './env.js';
 import { readProcessIdentity } from './process-identity.js';
 import type { AgentRuntime } from './agent.js';
 
@@ -99,6 +100,21 @@ export function planServices(
     run.push({ name: spec.name, script: join(dir, rel) });
   }
   return { run, skipped };
+}
+
+/** The closing line on Codex when `start` would run nothing. `cmd` is how the owner runs the CLI. */
+export function codexNothingToStart(cmd: string = 'fortytwo'): string {
+  return `\`${cmd} start\` has nothing to run on Codex in this release (Telegram and the scheduler need a later Fortytwo release).`;
+}
+
+/**
+ * True when `fortytwo start` on Codex would start no service in this project:
+ * the same plan `start` makes (process env > .env > FORTYTWO_ROOT), without flags.
+ */
+export function codexStartsNothing(root: string, processEnv: NodeJS.ProcessEnv = process.env): boolean {
+  const envPath = join(root, '.env');
+  const fileEnv = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, 'utf8')) : {};
+  return planServices(root, buildServiceEnv(processEnv, fileEnv, root), undefined, 'codex').run.length === 0;
 }
 
 // --- runtime state (.fortytwo/runtime.json) ---

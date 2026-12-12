@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildServiceEnv, planServices, supervise, liveRuntime, readRuntimeState, runtimeStatePath,
-  isPidAlive, sameRuntimeProcess, serviceRunning, RUNTIME_STALE_MS, type RuntimeState,
+  isPidAlive, sameRuntimeProcess, serviceRunning, RUNTIME_STALE_MS, codexStartsNothing, type RuntimeState,
 } from '../src/runtime.js';
 import { telegramUnavailableMessage } from '../src/commands/pair.js';
 import { statusLines } from '../src/commands/status.js';
@@ -311,5 +311,27 @@ describe('init next steps', () => {
       expect(nextSteps(o).join('\n')).not.toMatch(/fortytwo-telegram-bridge|fortytwo-scheduler/);
     }
     expect(nextSteps({ hasBotToken: false }).join('\n')).toContain('set TELEGRAM_BOT_TOKEN in .env');
+  });
+
+  it('on Codex with nothing for `start` to run, says what is true instead of "Start it with"', () => {
+    expect(nextSteps({ hasBotToken: true, codexNothingToStart: true })).toEqual([
+      '',
+      'Fortytwo is ready for Codex: open Codex in this folder. `fortytwo start` has nothing to run on Codex in this release (Telegram and the scheduler need a later Fortytwo release).',
+    ]);
+    expect(nextSteps({ hasBotToken: true, cmd: 'npx fortytwo', codexNothingToStart: true })[1]).toContain('`npx fortytwo start` has nothing to run');
+    expect(nextSteps({ hasBotToken: true, codexNothingToStart: false })).toEqual(nextSteps({ hasBotToken: true }));
+  });
+
+  it('codexStartsNothing: true when no installed service declares the codex runtime', () => {
+    const d = mkdtempSync(join(tmpdir(), 'ft-codex-plan-'));
+    try {
+      expect(codexStartsNothing(d, {})).toBe(true);
+      const pkg = join(d, 'node_modules', '@justfortytwo', 'scheduler');
+      mkdirSync(join(pkg, 'dist'), { recursive: true });
+      writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@justfortytwo/scheduler', bin: { 'fortytwo-scheduler': 'dist/cli.js' }, fortytwo: { runtimes: ['claude', 'codex'] } }));
+      expect(codexStartsNothing(d, {})).toBe(false);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 });

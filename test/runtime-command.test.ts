@@ -3,12 +3,13 @@ import { describe, it, expect } from 'vitest';
 import { performRuntime, type RuntimeDeps } from '../src/commands/runtime.js';
 import type { AgentRuntime } from '../src/agent.js';
 
-function harness(o: { saved?: string; shell?: string; apply?: RuntimeDeps['apply']; running?: boolean } = {}) {
+function harness(o: { saved?: string; shell?: string; apply?: RuntimeDeps['apply']; running?: boolean; startsNothing?: boolean } = {}) {
   const log = { out: '', err: '', saved: [] as AgentRuntime[], applied: [] as AgentRuntime[] };
   const deps: RuntimeDeps = {
     saved: () => o.saved,
     shell: () => o.shell,
     running: () => o.running ?? false,
+    startsNothing: (r) => r === 'codex' && (o.startsNothing ?? false),
     save: (r) => { log.saved.push(r); },
     apply: o.apply ?? (async (r) => { log.applied.push(r); return { lines: [], ok: true }; }),
     out: (s) => { log.out += s; },
@@ -60,6 +61,15 @@ describe('performRuntime', () => {
     const { deps, log } = harness({ saved: 'codex', running: true });
     expect(await performRuntime(deps, [])).toBe(0);
     expect(log.out).toBe('Runtime: codex\n');
+  });
+
+  it('switching to Codex with nothing for `start` to run says so instead of the restart note', async () => {
+    const { deps, log } = harness({ saved: 'claude', startsNothing: true });
+    expect(await performRuntime(deps, ['codex'])).toBe(0);
+    expect(log.out).toBe('✓ runtime set to codex\nOpen Codex in this folder. `fortytwo start` has nothing to run on Codex in this release (Telegram and the scheduler need a later Fortytwo release).\n');
+    const back = harness({ saved: 'codex', startsNothing: true });
+    expect(await performRuntime(back.deps, ['claude'])).toBe(0);
+    expect(back.log.out).toBe('✓ runtime set to claude\nRestart Fortytwo to apply.\n');
   });
 
   it('same value: says so, still saves and applies, no restart note', async () => {
