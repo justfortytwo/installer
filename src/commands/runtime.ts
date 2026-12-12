@@ -22,6 +22,7 @@ import { loadPersonaManifest, renderPersona } from '../render.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { readIdentity } from '../state.js';
 import { applyRuntimeSurface } from '../surface.js';
+import { finishGateCarry, startGateCarry } from '../gate-carry.js';
 
 const USAGE = `fortytwo runtime [claude|codex]
 
@@ -40,7 +41,8 @@ export interface RuntimeDeps {
   /** FORTYTWO_RUNTIME saved in the project's .env, unvalidated. */
   saved: () => string | undefined;
   save: (r: AgentRuntime) => void;
-  apply: (r: AgentRuntime) => Promise<{ lines: string[]; ok: boolean }>;
+  /** `from` is the runtime saved before this command (undefined when it could not be read). */
+  apply: (r: AgentRuntime, from: AgentRuntime | undefined) => Promise<{ lines: string[]; ok: boolean }>;
   out: (s: string) => void;
   err: (s: string) => void;
 }
@@ -77,7 +79,7 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
     deps.err(`runtime: ${(e as Error).message}. Nothing was changed.\n`);
     return 1;
   }
-  const result = await deps.apply(arg);
+  const result = await deps.apply(arg, before);
   for (const line of result.lines) deps.out(`${line}\n`);
   if (!result.ok) return 1;
   deps.out(before !== arg ? `✓ runtime set to ${arg}\n` : `Runtime is already ${arg}.\n`);
@@ -111,11 +113,19 @@ async function switchOneiros(root: string, runtime: AgentRuntime): Promise<strin
  * Bring the files that depend on the runtime in line with `runtime`: the boot
  * file (CLAUDE.md or AGENTS.md) re-rendered from the saved identity, the shipped
  * skills, and, once .mcp.json exists, the Codex config surface. Context files
- * are not touched.
+ * are not touched. When `from` (the runtime being left) has the safety gate
+ * switched on and `runtime` does not, the gate is switched on for `runtime`
+ * too (../gate-carry.ts); if that fails the result is not ok.
  */
-export async function applyRuntime(root: string, runtime: AgentRuntime): Promise<{ lines: string[]; ok: boolean }> {
+export async function applyRuntime(
+  root: string,
+  runtime: AgentRuntime,
+  from?: AgentRuntime,
+): Promise<{ lines: string[]; ok: boolean }> {
   const lines: string[] = [];
   let ok = true;
+  // Before the surface step, so on Codex the new hook is trusted there.
+  const carry = from === undefined ? null : startGateCarry(root, from, runtime);
   const identity = readIdentity(root);
   if (!identity) {
     lines.push('! no saved identity: run `fortytwo init` first');
@@ -142,13 +152,21 @@ export async function applyRuntime(root: string, runtime: AgentRuntime): Promise
     ok = false;
   }
   lines.push(...await switchOneiros(root, runtime));
+  let gateProblem: string | null = null;
   if (existsSync(join(root, '.mcp.json'))) {
     const surface = await applyRuntimeSurface(root, runtime, undefined, { writeProjectTrust: true });
     lines.push(...surface.lines);
     if (!surface.ok) ok = false;
+    gateProblem = surface.gateProblem ?? null;
   } else if (runtime === 'codex') {
     lines.push('! no .mcp.json: the Codex config was not written. Run `fortytwo init`.');
     ok = false;
+    gateProblem = 'Codex was not asked to trust the gate hook (no .mcp.json)';
+  }
+  if (carry) {
+    const done = finishGateCarry(carry, gateProblem);
+    lines.push(done.line);
+    if (!done.ok) ok = false;
   }
   return { lines, ok };
 }
@@ -163,7 +181,7 @@ export async function runRuntime(argv: string[]): Promise<number> {
       const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
       writeFileSync(envPath, mergeEnvContent(existing, { [AGENT_RUNTIME_ENV]: r }), 'utf8');
     },
-    apply: (r) => applyRuntime(root, r),
+    apply: (r, from) => applyRuntime(root, r, from),
     out: (s) => { process.stdout.write(s); },
     err: (s) => { process.stderr.write(s); },
   }, argv);

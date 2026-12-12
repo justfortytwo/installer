@@ -38,6 +38,15 @@ describe('performRuntime', () => {
     expect(log.out).toBe('wired codex\n✓ runtime set to codex\nRestart Fortytwo to apply.\n');
   });
 
+  it('passes the runtime saved before the switch to apply (undefined when unreadable)', async () => {
+    const froms: (AgentRuntime | undefined)[] = [];
+    for (const saved of ['claude', undefined, 'gpt']) {
+      const { deps } = harness({ saved, apply: async (_r, from) => { froms.push(from); return { lines: [], ok: true }; } });
+      await performRuntime(deps, ['codex']);
+    }
+    expect(froms).toEqual(['claude', 'claude', undefined]);
+  });
+
   it('same value: says so, still saves and applies, no restart note', async () => {
     const { deps, log } = harness({ saved: 'codex' });
     expect(await performRuntime(deps, ['codex'])).toBe(0);

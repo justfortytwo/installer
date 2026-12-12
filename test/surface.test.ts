@@ -70,6 +70,24 @@ describe('applyRuntimeSurface', () => {
     expect(r.lines.at(-1)).toBe('! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.');
   });
 
+  it('a wired gate that stays untrusted reports why in gateProblem; a trusted one has none', async () => {
+    const off = await applyRuntimeSurface('/p', 'codex', harness({ gate: true }).deps);
+    expect(off.gateProblem).toBe('Codex does not trust the gate hook');
+    const on = await applyRuntimeSurface('/p', 'codex', harness({ gate: true, trust: async () => ({ ...REPORT, hooksListed: ['k'] }) }).deps);
+    expect(on.gateProblem).toBeUndefined();
+    const failed = await applyRuntimeSurface('/p', 'codex', harness({ gate: true, trust: async () => { throw new Error('no codex'); } }).deps);
+    expect(failed.gateProblem).toBe('Codex could not be asked to trust the gate hook');
+  });
+
+  it('an unreadable .codex/hooks.json is a ! line (gate OFF or cannot be checked), ok false, trust still runs', async () => {
+    const { deps, calls } = harness({ gateWired: () => { throw new Error('.codex/hooks.json is not valid JSON; fix it and run this again'); } });
+    const r = await applyRuntimeSurface('/p', 'codex', deps);
+    expect(r.ok).toBe(false);
+    expect(r.lines).toContain('! the gate is OFF or cannot be checked: .codex/hooks.json is not valid JSON; fix it and run this again');
+    expect(r.gateProblem).toBe('.codex/hooks.json cannot be read');
+    expect(calls).toEqual(['sync', 'trust']);
+  });
+
   it('a rewire error is reported and trust still runs', async () => {
     const { deps, calls } = harness({ gate: true, rewireGate: () => { throw new Error('gate too old'); } });
     const r = await applyRuntimeSurface('/p', 'codex', deps);

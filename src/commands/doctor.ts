@@ -19,6 +19,7 @@ import {
 } from '../engine.js';
 import { gateState, expectedCodexGateHook, MANIFEST_FILE, type GateState } from '../gate.js';
 import type { AgentRuntime } from '../agent.js';
+import { RUNTIME_LABEL } from '../gate-carry.js';
 import { readRuntimeSafe, invalidRuntimeMessage, unreadableRuntimeMessage, InvalidRuntimeError } from '../agent-check.js';
 import { probeCodex, type CodexProbe } from '../codex-probe.js';
 import { MANAGED_MARKER } from '../skills.js';
@@ -69,6 +70,8 @@ export interface DoctorDeps {
   mcpExtensions?: () => McpExtensionState | null;
   /** Whether the optional gate hook is wired, and with what; omitted = check skipped. */
   gate?: () => GateState;
+  /** Claude runtime: whether .codex/hooks.json has the gate hook (the gate is then on for Codex only). Omitted = false. */
+  codexGateWired?: () => boolean;
   /** The scheduler's job-tools wiring; omitted = check skipped. */
   schedulerTools?: () => SchedulerToolsState | null;
   /** The install's agent runtime; may throw on an invalid FORTYTWO_RUNTIME. Omitted = Claude, Codex checks skipped. */
@@ -280,7 +283,10 @@ async function checkSafetyGate(deps: DoctorDeps): Promise<CheckResult> {
   const state = deps.gate?.();
   if (!state) return { name, ok: true, required: false, detail: 'not checked' };
   if (state.error) return { name, ok: false, required: false, detail: `cannot tell: ${state.error}` };
-  if (state.hook === null) return { name, ok: true, required: false, detail: 'off (optional; turn on with `fortytwo gate on`)' };
+  if (state.hook === null) {
+    if (deps.codexGateWired?.()) return { name, ok: false, required: true, detail: ON_OTHER_ONLY('claude') };
+    return { name, ok: true, required: false, detail: 'off (optional; turn on with `fortytwo gate on`)' };
+  }
   const problems: string[] = [];
   if (!state.installed) problems.push('@justfortytwo/gate is not installed');
   if (!state.manifest) problems.push(`${MANIFEST_FILE} is missing`);
@@ -289,6 +295,12 @@ async function checkSafetyGate(deps: DoctorDeps): Promise<CheckResult> {
   }
   return { name, ok: true, required: false, detail: `on${state.allowlist ? '' : ' (no Bash allowlist: every Bash command is held)'}` };
 }
+
+/** The gate is switched on for the other runtime only: a switch left it behind. */
+const ON_OTHER_ONLY = (runtime: AgentRuntime): string => {
+  const other: AgentRuntime = runtime === 'codex' ? 'claude' : 'codex';
+  return `the gate is OFF on ${RUNTIME_LABEL[runtime]}: it is switched on for ${RUNTIME_LABEL[other]} only; run \`fortytwo gate on\``;
+};
 
 const isPreToolUse = (e: string): boolean => e.toLowerCase().replace(/[_-]/g, '') === 'pretooluse';
 
@@ -300,8 +312,10 @@ async function checkCodexSafetyGate(deps: DoctorDeps, probe: CodexProbe, project
   if (!state) return { name, ok: true, required: false, detail: 'not checked' };
   if (state.error) return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${state.error}` };
   if (state.hook === null) {
-    const claudeOnly = project.claudeHook ? ' — the hook in .claude/settings.json applies to Claude Code only' : '';
-    return { name, ok: false, required: false, detail: `off: nothing checks Codex tool calls before they run (optional; \`fortytwo gate on\` switches it on)${claudeOnly}` };
+    if (project.claudeHook) {
+      return { name, ok: false, required: true, detail: `${ON_OTHER_ONLY('codex')} — the hook in .claude/settings.json applies to Claude Code only` };
+    }
+    return { name, ok: false, required: false, detail: 'off: nothing checks Codex tool calls before they run (optional; `fortytwo gate on` switches it on)' };
   }
   if (probe.error) {
     return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${probe.error}` };
@@ -509,6 +523,7 @@ export function defaultDoctorDeps(): DoctorDeps {
     now: () => new Date().toISOString(),
     mcpExtensions: () => readMcpExtensions(),
     gate: () => gateState(root, codexRuntime ? 'codex' : 'claude'),
+    codexGateWired: () => gateState(root, 'codex').hook !== null,
     schedulerTools: () => readSchedulerTools(),
     agentRuntime: () => {
       if ('invalid' in reading) throw new InvalidRuntimeError(reading.invalid);

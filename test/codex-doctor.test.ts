@@ -167,11 +167,11 @@ describe('doctor on Codex: one test per check', () => {
       expect(r.by['safety gate']).toMatchObject({ ok: false, required: false, detail: OFF });
       expect(r.ok).toBe(true);
     });
-    it('gate wired only in .claude/settings.json: says that hook applies to Claude Code only', async () => {
+    it('gate wired only in .claude/settings.json: a required failure, the gate is OFF on Codex', async () => {
       const r = await run({ gate: () => wiredGate({ hook: null }), codexProject: () => goodProject({ claudeHook: true }) });
-      expect(r.by['safety gate']).toMatchObject({ ok: false, required: false });
-      expect(r.by['safety gate']!.detail).toBe(`${OFF} — the hook in .claude/settings.json applies to Claude Code only`);
-      expect(r.ok).toBe(true);
+      expect(r.by['safety gate']).toMatchObject({ ok: false, required: true });
+      expect(r.by['safety gate']!.detail).toBe('the gate is OFF on Codex: it is switched on for Claude Code only; run `fortytwo gate on` — the hook in .claude/settings.json applies to Claude Code only');
+      expect(r.ok).toBe(false);
     });
     it('an unreadable gate state (broken .codex/hooks.json) is a required failure', async () => {
       const d = await gateFail({ gate: () => wiredGate({ hook: null, error: 'Unexpected token in hooks.json' }) });

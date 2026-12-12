@@ -26,6 +26,7 @@ import { homedir } from 'node:os';
 import { reconcileOneiros, removeOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { applyRuntimeSurface } from '../surface.js';
+import { finishGateCarry, startGateCarry } from '../gate-carry.js';
 import {
   applySchedulesFlag, askSchedules, initialScheduleTimezone, loadScheduleOptions, schedulesReport, type ScheduleChoice,
 } from '../schedules.js';
@@ -651,6 +652,13 @@ export async function runInit(argv: string[]): Promise<number> {
     return 2;
   }
 
+  // On an existing install, the runtime saved before this run: a switch carries
+  // a switched-on safety gate over (../gate-carry.ts). Undefined when unreadable.
+  let previousRuntime: AgentRuntime | undefined;
+  if (existsSync(join(root, '.fortytwo', 'identity.json'))) {
+    try { previousRuntime = parseAgentRuntime(runtimeSources.saved); } catch { previousRuntime = undefined; }
+  }
+
   // Bootstrap: install any missing engine packages before we need them.
   await ensureEngine(root, { noInstall: opts.noInstall });
 
@@ -751,7 +759,10 @@ export async function runInit(argv: string[]): Promise<number> {
   const render = renderPersona(identity, { root, runtime: agentRuntime });
   const skills = reconcileSkills(root, undefined, agentRuntime);
   writeMcpJson(root, opts.dbPath, ollamaBaseUrl);
+  // Before the surface step, so on Codex the carried-over hook is trusted there.
+  const carry = previousRuntime === undefined ? null : startGateCarry(root, previousRuntime, agentRuntime);
   const surface = await applyRuntimeSurface(root, agentRuntime, undefined, { writeProjectTrust: true });
+  const carried = carry ? finishGateCarry(carry, surface.gateProblem ?? null) : null;
   const provisionNotes = await provision({ ollamaBaseUrl, embedModel: EMBED_MODEL, dbPath: opts.dbPath });
   // Oneiros runs as an isolated Claude job; Codex has no equivalent.
   const oneirosOff = agentRuntime === 'codex' ? await removeOneiros(root, opts.dbPath) : null;
@@ -776,6 +787,7 @@ export async function runInit(argv: string[]): Promise<number> {
   }
   for (const line of skillsReport(skills, agentRuntime)) out.write(`${line}\n`);
   for (const line of surface.lines) out.write(`${line}\n`);
+  if (carried) out.write(`${carried.line}\n`);
   for (const p of oneirosOff?.problems ?? []) out.write(`! ${p}\n`);
   if (agentRuntime === 'codex') out.write('! Oneiros (nightly memory consolidation) is off on Codex: Codex cannot run it isolated.\n');
   if (scheduleChoices) out.write(`${schedulesReport(scheduleChoices)}\n`);
@@ -791,5 +803,5 @@ export async function runInit(argv: string[]): Promise<number> {
     hasBotToken: !!opts.secrets.TELEGRAM_BOT_TOKEN,
     allowedChatIds: opts.secrets.ALLOWED_CHAT_IDS,
   }).join('\n') + '\n');
-  return 0;
+  return carried && !carried.ok ? 1 : 0;
 }

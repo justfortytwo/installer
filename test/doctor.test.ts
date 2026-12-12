@@ -164,6 +164,26 @@ describe('safety gate check', () => {
     expect(r.detail).toMatch(/^off/);
   });
 
+  it('fails (required) when the gate is switched on for Codex only', async () => {
+    const { results, ok } = await runDoctorChecks(goodDeps({
+      gate: () => ({ hook: null, installed: true, manifest: true, allowlist: true }),
+      codexGateWired: () => true,
+    }));
+    expect(byName(results)['safety gate']).toEqual({
+      name: 'safety gate', ok: false, required: true,
+      detail: 'the gate is OFF on Claude Code: it is switched on for Codex only; run `fortytwo gate on`',
+    });
+    expect(ok).toBe(false);
+  });
+
+  it('stays the optional off row when .codex/hooks.json has no gate hook', async () => {
+    const r = byName((await runDoctorChecks(goodDeps({
+      gate: () => ({ hook: null, installed: true, manifest: true, allowlist: true }),
+      codexGateWired: () => false,
+    }))).results)['safety gate'];
+    expect(r).toEqual({ name: 'safety gate', ok: true, required: false, detail: 'off (optional; turn on with `fortytwo gate on`)' });
+  });
+
   it('reports on', async () => {
     const r = await gateCheck(() => ({ hook: 'node gate-hook.js', installed: true, manifest: true, allowlist: true }));
     expect(r).toMatchObject({ ok: true, required: false, detail: 'on' });

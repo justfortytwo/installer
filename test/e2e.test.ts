@@ -464,6 +464,54 @@ describe('e2e: codex runtime surface', () => {
     expect(toml).not.toContain('fortytwo-extra');
   });
 
+  const gateRow = async () => (await runDoctorChecks(defaultDoctorDeps())).results.find((r) => r.name === 'safety gate')!;
+
+  it('a Claude gate that is on is carried over by `runtime codex`: hook in .codex/hooks.json, trusted, doctor ok', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    expect((await quiet(() => runGate(['on']))).code).toBe(0);
+    const claudeSettings = readFileSync(join(dir, '.claude/settings.json'), 'utf8');
+    const sw = await quiet(() => runRuntimeCmd(['codex']));
+    expect(sw.code).toBe(0);
+    expect(sw.out).toContain('✓ Codex trusts this project and the gate hook');
+    expect(sw.out).toContain('✓ safety gate carried over to Codex\n');
+    const hooks = JSON.parse(readFileSync(join(dir, '.codex/hooks.json'), 'utf8')) as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } };
+    expect(hooks.hooks.PreToolUse[0]!.hooks[0]!.command).toMatch(/gate-hook\.js' --runtime codex$/);
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toBe(claudeSettings); // the old hook file is left as it is
+    expect(await gateRow()).toMatchObject({ ok: true, required: true, detail: 'on and trusted by Codex' });
+  });
+
+  it('a Codex gate that is on is carried over by `runtime claude`: hook in .claude/settings.json, doctor ok', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    expect((await quiet(() => runGate(['on']))).code).toBe(0);
+    const codexHooks = readFileSync(join(dir, '.codex/hooks.json'), 'utf8');
+    const sw = await quiet(() => runRuntimeCmd(['claude']));
+    expect(sw.code).toBe(0);
+    expect(sw.out).toContain('✓ safety gate carried over to Claude Code\n');
+    expect(readFileSync(join(dir, '.claude/settings.json'), 'utf8')).toContain('gate-hook.js');
+    expect(readFileSync(join(dir, '.codex/hooks.json'), 'utf8')).toBe(codexHooks);
+    expect(await gateRow()).toMatchObject({ ok: true, detail: 'on' });
+  });
+
+  it('`init --runtime codex` over a Claude install with the gate on carries the gate over too', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    expect((await quiet(() => runGate(['on']))).code).toBe(0);
+    const again = await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    expect(again.code).toBe(0);
+    expect(again.out).toContain('✓ safety gate carried over to Codex\n');
+    expect(await gateRow()).toMatchObject({ ok: true, required: true, detail: 'on and trusted by Codex' });
+  });
+
+  it('a gate that cannot be carried over says it is OFF on the new runtime and exits 1', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    expect((await quiet(() => runGate(['on']))).code).toBe(0);
+    process.env.CODEX_BIN = join(aux, 'missing');
+    const sw = await quiet(() => runRuntimeCmd(['codex']));
+    expect(sw.code).toBe(1);
+    expect(sw.out).toContain('! the safety gate was on for Claude Code; it is OFF on Codex: Codex could not be asked to trust the gate hook. Run `fortytwo gate on`.\n');
+    const row = await gateRow();
+    expect(row).toMatchObject({ ok: false, required: true });
+  });
+
   it('the update reconcile never grants Codex project trust', async () => {
     await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
     rmSync(join(aux, 'state.json'));
