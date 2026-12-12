@@ -28,7 +28,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 
 function fixturePids(): string[] {
   try {
-    return execFileSync('pgrep', ['-f', 'fixtures/codex-app-server.mjs'], { encoding: 'utf8' })
+    return execFileSync('pgrep', ['-f', '--', `--tag=${dir}`], { encoding: 'utf8' })
       .split('\n').filter(Boolean);
   } catch {
     return [];
@@ -42,7 +42,7 @@ beforeEach(() => {
   mkdirSync(join(dir, 'codex-home'));
   state = join(dir, 'state.json');
   bin = join(dir, 'fake-codex');
-  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${FIXTURE}" "$@"\n`);
+  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${FIXTURE}" "$@" --tag=${dir}\n`);
   chmodSync(bin, 0o755);
 });
 
@@ -128,6 +128,38 @@ describe('withCodex failures', () => {
     ).rejects.toBeInstanceOf(CodexUnavailableError);
   });
 
+  it('treats a reply carrying error: null as an error reply', async () => {
+    await expect(
+      withCodex(root, (s) => listHooks(s, root), { bin, env: env({ FAKE_CODEX_MODE: 'nullerror' }) }),
+    ).rejects.toThrow(CodexUnavailableError);
+  });
+
+  it('treats a blank CODEX_BIN as unset (falls back to codex on PATH)', async () => {
+    const pathDir = join(dir, 'path-bin');
+    mkdirSync(pathDir);
+    writeFileSync(join(pathDir, 'codex'), readFileSync(bin));
+    chmodSync(join(pathDir, 'codex'), 0o755);
+    const res = await withCodex(root, (s) => listHooks(s, root), {
+      env: env({ CODEX_BIN: '', PATH: `${pathDir}:/usr/bin:/bin` }),
+    });
+    expect(res.hooks).toEqual([]);
+  });
+
+  it('turns a synchronous spawn failure into CodexUnavailableError', async () => {
+    await expect(withCodex(root, async () => 1, { bin: 'a\0b', env: env() })).rejects.toBeInstanceOf(CodexUnavailableError);
+  });
+
+  it('kills a child that ignores SIGTERM and stdin close (SIGKILL path)', async () => {
+    const t0 = Date.now();
+    await expect(
+      withCodex(root, async () => 1, { bin, env: env({ FAKE_CODEX_MODE: 'stubborn' }), timeoutMs: 300 }),
+    ).rejects.toBeInstanceOf(CodexUnavailableError);
+    expect(Date.now() - t0).toBeLessThan(1500);
+    const deadline = Date.now() + 4000;
+    while (fixturePids().length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+    expect(fixturePids()).toEqual([]);
+  });
+
   it('rejects malformed result shapes', async () => {
     await expect(
       withCodex(root, () => listHooks({ request: async () => ({}) as never }, root), { bin, env: env() }),
@@ -149,7 +181,8 @@ describe('withCodex failures', () => {
 describe('user config', () => {
   it('codexUserConfigPath honours CODEX_HOME', () => {
     expect(codexUserConfigPath({ CODEX_HOME: '/x/y' })).toBe('/x/y/config.toml');
-    expect(codexUserConfigPath({ HOME: '/h' }).endsWith('.codex/config.toml')).toBe(true);
+    expect(codexUserConfigPath({ HOME: '/h' })).toBe('/h/.codex/config.toml');
+    expect(codexUserConfigPath({ HOME: '/h', CODEX_HOME: '' })).toBe('/h/.codex/config.toml');
   });
 
   it('backupUserConfig copies once and returns null without a file', () => {

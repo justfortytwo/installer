@@ -79,6 +79,18 @@ describe('codexMcpBlock', () => {
     expect(b).toContain('B = "true"');
   });
 
+  it('replaces lone surrogates with U+FFFD instead of an invalid escape', () => {
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-x': { command: 'a\ud800b', args: ['\udc00', 'ok\u{1F600}'] } } });
+    expect(b).toContain('command = "a�b"');
+    expect(b).toContain('args = ["�", "ok\u{1F600}"]');
+    expect(b).not.toMatch(/\\ud[89a-f]/i);
+  });
+
+  it('keeps env order, except that integer-like keys come first (JS object order)', () => {
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-x': { command: 'a', env: { Z: 'z', '1': 'one', A: 'a', '0': 'zero' } } } });
+    expect(b).toContain('[mcp_servers.fortytwo-x.env]\n0 = "zero"\n1 = "one"\nZ = "z"\nA = "a"');
+  });
+
   it('omits the env table without env and skips servers without command', () => {
     const b = codexMcpBlock({ mcpServers: { 'fortytwo-a': { command: 'a' }, 'fortytwo-b': { args: [] } } });
     expect(b).toContain('[mcp_servers.fortytwo-a]');
@@ -126,6 +138,43 @@ describe('mergeCodexConfig', () => {
     ['dotted key spaced', 'mcp_servers . fortytwo-memory . command="x"\n'],
   ])('throws on an owner-defined fortytwo server (%s)', (_n, owner) => {
     expect(() => mergeCodexConfig(owner, block)).toThrow(/fortytwo-/);
+  });
+
+  it.each([
+    ['key under [mcp_servers], inline table', '[mcp_servers]\nfortytwo-memory = { command = "x" }\n'],
+    ['key under [mcp_servers], dotted', '[mcp_servers]\nfortytwo-memory.command = "x"\n'],
+    ['key under [mcp_servers], basic-quoted', '[mcp_servers]\n"fortytwo-memory".command = "x"\n'],
+    ['key under [mcp_servers], literal-quoted', "[mcp_servers]\n  'fortytwo-memory' = {}\n"],
+    ['inline mcp_servers with a fortytwo server', 'mcp_servers = { fortytwo-memory = { command = "x" } }\n'],
+    ['any inline mcp_servers', 'mcp_servers = { other = { command = "x" } }\n'],
+    ['top-level dotted quoted key', 'mcp_servers."fortytwo-memory".command = "x"\n'],
+    ['array-of-tables header', '[[mcp_servers.fortytwo-memory]]\n'],
+    ['literal-quoted header', "[mcp_servers.'fortytwo-memory']\n"],
+  ])('throws on owner config our block would break (%s)', (_n, owner) => {
+    expect(() => mergeCodexConfig(owner, block)).toThrow(/fortytwo-/);
+  });
+
+  it('names the offending line and says what to do', () => {
+    expect(() => mergeCodexConfig('a = 1\n\nmcp_servers = {}\n', block)).toThrow(/line 3.*[Rr]emove.*re-run/s);
+  });
+
+  it('reports the original line number for text after an existing block', () => {
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const lines = old.split('\n').length - 1;
+    expect(() => mergeCodexConfig(old + 'mcp_servers = {}\n', block)).toThrow(new RegExp(`line ${lines + 1}\\b`));
+  });
+
+  it.each([
+    ['other server', '[mcp_servers.other]\ncommand = "x"\n'],
+    ['other key under [mcp_servers]', '[mcp_servers]\nother = { command = "x" }\n'],
+    ['name in a string value', 'note = "fortytwo-memory"\n'],
+    ['name in a comment', '# [mcp_servers.fortytwo-memory]\nx = 1 # mcp_servers.fortytwo-memory.y = 1\n'],
+    ['other.mcp_servers table', '[other.mcp_servers.fortytwo-memory]\nx = 1\n'],
+    ['mcp_servers key in another table', '[other]\nmcp_servers = 1\n'],
+    ['multi-line string content', 'x = TQ\n[mcp_servers.fortytwo-memory]\nmcp_servers = {}\nTQ\ny = 1\n'.replaceAll('TQ', '"' + '"' + '"')],
+    ['multi-line literal string content', "x = '''\nmcp_servers = {}\n'''\n"],
+  ])('does not throw on harmless owner text (%s)', (_n, owner) => {
+    expect(() => mergeCodexConfig(owner, block)).not.toThrow();
   });
 
   it('does not treat the block itself or other servers as conflicts', () => {

@@ -4,7 +4,7 @@
 // in the file (so owner top-level keys above it keep their meaning), and the
 // owner's own text is never rewritten. No TOML library: the output is a small
 // fixed subset (basic strings, string arrays, tables).
-import { existsSync, lstatSync, mkdirSync, renameSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readMcpJson } from './commands/init.js';
 
@@ -17,7 +17,9 @@ const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
 /** TOML basic string: JSON escaping, plus \u007f for DEL. */
 function tomlString(s: string): string {
-  return JSON.stringify(s).replace(/\x7f/g, '\\u007f');
+  // A lone surrogate has no TOML escape (\u takes scalar values only): U+FFFD instead.
+  const wellFormed = s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+  return JSON.stringify(wellFormed).replace(/\x7f/g, '\\u007f');
 }
 
 function tomlKey(k: string): string {
@@ -28,6 +30,10 @@ function asText(v: unknown): string {
   return typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v));
 }
 
+/**
+ * Env keys are written in object order, so integer-like keys (`0`, `1`) come
+ * first, as JavaScript orders them. Real env var names are never integers.
+ */
 /** TOML for the fortytwo-* entries of an .mcp.json-shaped config (command, args, env table, default_tools_approval_mode = "approve"). */
 export function codexMcpBlock(mcp: { mcpServers: Record<string, unknown> }): string {
   const servers = mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {};
@@ -53,8 +59,101 @@ export function codexMcpBlock(mcp: { mcpServers: Record<string, unknown> }): str
   return [BLOCK_START, sections.join('\n\n'), BLOCK_END].filter((p) => p !== '').join('\n') + '\n';
 }
 
-/** A line that defines a fortytwo-* MCP server: its table header or a dotted key. */
-const OWNER_CONFLICT = /^\s*\[{0,2}\s*mcp_servers\s*\.\s*["']?fortytwo-/;
+/**
+ * Parses a dotted key (bare, "basic" or 'literal' parts, any spacing) from the
+ * start of `s`. Returns the parts and the index after the key, or null.
+ */
+function parseKeyPath(s: string, from: number): { parts: string[]; end: number } | null {
+  const parts: string[] = [];
+  let i = from;
+  for (;;) {
+    while (s[i] === ' ' || s[i] === '\t') i++;
+    const c = s[i];
+    let part = '';
+    if (c === '"' || c === "'") {
+      i++;
+      while (i < s.length && s[i] !== c) {
+        if (c === '"' && s[i] === '\\' && i + 1 < s.length) i++;
+        part += s[i];
+        i++;
+      }
+      if (s[i] !== c) return null;
+      i++;
+    } else {
+      const m = /^[A-Za-z0-9_-]+/.exec(s.slice(i));
+      if (!m) return null;
+      part = m[0];
+      i += part.length;
+    }
+    parts.push(part);
+    while (s[i] === ' ' || s[i] === '\t') i++;
+    if (s[i] !== '.') return { parts, end: i };
+    i++;
+  }
+}
+
+/**
+ * The code part of a line: comments removed, and anything after the opening of
+ * a multi-line string dropped. `open` carries the multi-line delimiter in
+ * effect between lines.
+ */
+function codePart(line: string, open: { delim: string | null }): string {
+  if (open.delim) {
+    if (line.includes(open.delim)) open.delim = null;
+    return '';
+  }
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i] as string;
+    if (c === '#') break;
+    if (c === '"' || c === "'") {
+      const triple = c.repeat(3);
+      if (line.startsWith(triple, i)) {
+        const close = line.indexOf(triple, i + 3);
+        if (close < 0) {
+          open.delim = triple;
+          return out;
+        }
+        out += line.slice(i, close + 3);
+        i = close + 3;
+        continue;
+      }
+      let j = i + 1;
+      while (j < line.length && line[j] !== c) {
+        if (c === '"' && line[j] === '\\') j++;
+        j++;
+      }
+      out += line.slice(i, j + 1);
+      i = j + 1;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * True when the line (under the table `table`) defines a fortytwo-* server in
+ * `mcp_servers`, or assigns `mcp_servers` itself (an inline table cannot be
+ * extended by our `[mcp_servers.*]` headers).
+ */
+function conflictsWithBlock(code: string, table: string[]): { conflict: boolean; table: string[] } {
+  const t = code.trim();
+  if (t === '') return { conflict: false, table };
+  const clash = (path: string[]): boolean =>
+    path[0] === 'mcp_servers' && (path.length === 1 || (path[1] ?? '').startsWith(SERVER_PREFIX));
+  if (t.startsWith('[')) {
+    const start = t.startsWith('[[') ? 2 : 1;
+    const key = parseKeyPath(t, start);
+    if (!key) return { conflict: false, table };
+    return { conflict: clash(key.parts) && key.parts.length > 1, table: key.parts };
+  }
+  const key = parseKeyPath(t, 0);
+  if (!key || t[key.end] !== '=') return { conflict: false, table };
+  return { conflict: clash([...table, ...key.parts]), table };
+}
 
 /** Replaces the managed block, or appends it at the end. Throws when text OUTSIDE the block defines a fortytwo-* server. */
 export function mergeCodexConfig(existing: string, block: string): string {
@@ -73,19 +172,28 @@ export function mergeCodexConfig(existing: string, block: string): string {
   const before = first === undefined ? lines : lines.slice(0, first);
   const after = last === undefined ? [] : lines.slice(last + 1);
 
-  for (const line of [...before, ...after]) {
-    if (OWNER_CONFLICT.test(line)) {
+  // Owner text only, in file order (the block's own lines are skipped).
+  const owner: Array<{ text: string; no: number }> = [
+    ...before.map((text, i) => ({ text, no: i + 1 })),
+    ...after.map((text, i) => ({ text, no: (last ?? 0) + i + 2 })),
+  ];
+  const open: { delim: string | null } = { delim: null };
+  let table: string[] = [];
+  for (const { text, no } of owner) {
+    const res = conflictsWithBlock(codePart(text, open), table);
+    table = res.table;
+    if (res.conflict) {
       throw new Error(
-        `${CODEX_CONFIG_FILE} defines a fortytwo MCP server outside the managed block (${line.trim()}). Remove it, or edit .mcp.json instead; the file was left untouched.`,
+        `${CODEX_CONFIG_FILE} line ${no} (${text.trim()}) defines or replaces fortytwo-* MCP servers outside the managed block. Remove it (edit .mcp.json instead) and re-run; the file was left untouched.`,
       );
     }
   }
 
   const head = before.join('\n').trimEnd();
   const tail = after.join('\n').replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
-  const owner = [head, tail].filter((p) => p !== '').join('\n\n');
+  const ownerText = [head, tail].filter((p) => p !== '').join('\n\n');
   const body = block.replace(/\s+$/, '') + '\n';
-  return owner === '' ? body : owner + '\n\n' + body;
+  return ownerText === '' ? body : ownerText + '\n\n' + body;
 }
 
 function refuseSymlink(path: string): void {
@@ -118,7 +226,14 @@ export function syncCodexConfig(root: string): { changed: boolean } {
 
   mkdirSync(dir, { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  writeFileSync(tmp, next, 'utf8');
-  renameSync(tmp, file);
+  // Keep the owner's file mode; a new file is private (env values from .mcp.json land in it).
+  const mode = current === null ? 0o600 : statSync(file).mode & 0o777;
+  writeFileSync(tmp, next, { encoding: 'utf8', mode });
+  try {
+    renameSync(tmp, file);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
   return { changed: true };
 }

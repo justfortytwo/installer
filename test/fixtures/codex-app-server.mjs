@@ -1,7 +1,10 @@
 // Fake `codex` for tests: answers `--version`, `login status` and `app-server`
 // (newline-delimited JSON on stdio, no jsonrpc field). Dependency-free.
 //   FAKE_CODEX_STATE  JSON state file: { projects: {<path>: {...}}, hooks: { state: {<key>: {...}} } }
-//   FAKE_CODEX_MODE   hang | exit | error  (app-server only)
+//   FAKE_CODEX_MODE   hang | stubborn | exit | error | nullerror  (app-server only)
+//                     stubborn: like hang, but ignores SIGTERM and stdin close (only SIGKILL ends it)
+//                     nullerror: success replies that also carry `"error": null`
+// Extra argv after `app-server` is ignored (tests use it to tag the process for pgrep).
 //   FAKE_CODEX_LOGIN  exit code of `login status` (default 0)
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -26,7 +29,12 @@ const statePath = process.env.FAKE_CODEX_STATE;
 const root = realpathSync(process.cwd());
 
 if (mode === 'exit') process.exit(3);
-if (mode === 'hang') {
+if (mode === 'stubborn') {
+  process.on('SIGTERM', () => {});
+  process.on('SIGHUP', () => {});
+  process.stdin.resume();
+  setInterval(() => {}, 1000);
+} else if (mode === 'hang') {
   // Never answers; still exits when stdin closes or on a signal.
   process.stdin.on('end', () => process.exit(0));
   process.stdin.resume();
@@ -179,6 +187,7 @@ function main() {
       }
       const result = handle(msg);
       if (result === undefined) send({ id: msg.id, error: { code: -32601, message: `unknown method ${msg.method}` } });
+      else if (mode === 'nullerror') send({ id: msg.id, result, error: null });
       else send({ id: msg.id, result });
     }
   });

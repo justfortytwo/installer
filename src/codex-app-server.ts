@@ -3,14 +3,16 @@
 // The installer uses it to read Codex's effective config, list hooks and write
 // trust entries, so it never edits ~/.codex/config.toml by hand. Wire format:
 // newline-delimited JSON, no `jsonrpc` field. initialize -> `initialized`
-// notification -> numbered requests. Notifications and non-JSON lines from the
+// notification -> numbered requests. A reply with an `error` member, even null,
+// is an error reply. Notifications and non-JSON lines from the
 // server are ignored. Every failure (spawn, early exit, timeout, error reply,
 // reply of the wrong shape) is a CodexUnavailableError; a value is returned
 // only when it was parsed completely.
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { copyFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { readSelfVersion } from './engine.js';
 
 export interface CodexDeps {
@@ -53,7 +55,7 @@ export function withCodex<T>(
   deps: CodexDeps = {},
 ): Promise<T> {
   const env = deps.env ?? process.env;
-  const bin = deps.bin ?? env.CODEX_BIN ?? 'codex';
+  const bin = deps.bin || env.CODEX_BIN || 'codex';
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   return new Promise<T>((resolve, reject) => {
@@ -74,7 +76,13 @@ export function withCodex<T>(
       return;
     }
 
-    const child = spawn(bin, ['app-server'], { cwd: realRoot, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    let child: ChildProcessByStdio<Writable, Readable, null>;
+    try {
+      child = spawn(bin, ['app-server'], { cwd: realRoot, env, stdio: ['pipe', 'pipe', 'ignore'] });
+    } catch (err) {
+      reject(new CodexUnavailableError(`cannot start ${bin}: ${(err as Error).message}`));
+      return;
+    }
 
     const cleanup = (): void => {
       if (timer) clearTimeout(timer);
@@ -145,9 +153,9 @@ export function withCodex<T>(
         const p = pending.get(msg.id);
         if (!p) continue;
         pending.delete(msg.id);
-        if ('error' in msg && msg.error !== undefined && msg.error !== null) {
+        if ('error' in msg) {
           const e = msg.error;
-          const text = isObject(e) && typeof e.message === 'string' ? e.message : JSON.stringify(e);
+          const text = isObject(e) && typeof e.message === 'string' ? e.message : (JSON.stringify(e) ?? 'error reply');
           p.reject(new CodexUnavailableError(`codex ${p.method}: ${text}`));
         } else {
           p.resolve(msg.result);
@@ -260,7 +268,7 @@ export async function writeConfigValue(
 
 /** `<CODEX_HOME or ~/.codex>/config.toml`. */
 export function codexUserConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.CODEX_HOME ? env.CODEX_HOME : join(homedir(), '.codex');
+  const home = env.CODEX_HOME ? env.CODEX_HOME : join(env.HOME || homedir(), '.codex');
   return join(home, 'config.toml');
 }
 
