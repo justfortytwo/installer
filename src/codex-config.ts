@@ -4,7 +4,7 @@
 // in the file (so owner top-level keys above it keep their meaning), and the
 // owner's own text is never rewritten. No TOML library: the output is a small
 // fixed subset (basic strings, string arrays, tables).
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { readMcpJson } from './commands/init.js';
 
@@ -253,6 +253,8 @@ export function syncCodexConfig(root: string): { changed: boolean } {
   const mode = current === null ? 0o600 : statSync(file).mode & 0o777;
   writeFileSync(tmp, next, { encoding: 'utf8', mode });
   try {
+    // writeFileSync's mode is masked by the umask; set it exactly.
+    chmodSync(tmp, mode);
     renameSync(tmp, file);
   } catch (err) {
     rmSync(tmp, { force: true });

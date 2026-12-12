@@ -274,6 +274,15 @@ describe('syncCodexConfig', () => {
     expect(readdirSync(join(root, '.codex'))).toEqual(['config.toml']);
   });
 
+  it.skipIf(process.platform === 'win32')('keeps an existing file mode exactly, whatever the umask', () => {
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify(MCP));
+    mkdirSync(join(root, '.codex'));
+    writeFileSync(file(), 'model = "x"\n');
+    chmodSync(file(), 0o664);
+    syncCodexConfig(root);
+    expect(statSync(file()).mode & 0o777).toBe(0o664);
+  });
+
   it('refuses a symlinked config.toml and a symlinked .codex', () => {
     writeFileSync(join(root, '.mcp.json'), JSON.stringify(MCP));
     mkdirSync(join(root, '.codex'));

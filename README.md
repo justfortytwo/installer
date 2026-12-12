@@ -196,11 +196,11 @@ and keeps the files. `fortytwo doctor` reports the gate as on or off.
 
 Things to know before turning it on:
 
-- The hook applies to every Claude Code session started in the project folder,
+- The hook applies to every session started in the project folder,
   including one you open by hand.
 - A held action in a **scheduled** run (daily briefing and the like) is not shown
   anywhere: clear it with `npx fortytwo-gate list` and `npx fortytwo-gate approve <id>`.
-- Claude Code reads hooks when a session starts, so restart fortytwo after
+- Hooks are read when a session starts, so restart fortytwo after
   `gate on` or `gate off`.
 
 ### Approving held actions from Telegram
@@ -248,7 +248,7 @@ overrides `.env` for commands run there. Switch an existing install with
 Fortytwo after a switch.
 
 `fortytwo runtime claude` saves the choice, writes `CLAUDE.md` again and installs
-the skills in `.claude/skills`, and moves the Oneiros checkpoint back. It leaves
+the skills in `.claude/skills`, and moves the Oneiros checkpoint back if the switch to Codex had moved it aside. It leaves
 the Codex files where they are: `.codex/` (its `config.toml` may hold secrets),
 `.agents/skills/`, `AGENTS.md`, and the trust entries in your user Codex config.
 Remove them yourself if you do not want them.
@@ -308,8 +308,8 @@ trust it, lists it as changed or disabled, or when the hook command is stale
 The shipped `capabilities.toml` has an `"apply_patch" = "internal"` line, the
 tier of Codex file edits. A manifest without it holds every Codex file edit for
 approval; add the line to let edits inside the project through. On Codex a held
-call is denied and the session stays blocked until you approve it; see the
-`@justfortytwo/gate` README.
+call is denied and the session stays blocked until you deny it, or approve it
+and the same call runs again; see the `@justfortytwo/gate` README.
 
 ### What differs on Codex
 
