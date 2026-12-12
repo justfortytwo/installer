@@ -103,4 +103,12 @@ describe('applyRuntimeSurface', () => {
     const r = await applyRuntimeSurface('/p', 'codex', deps, { writeProjectTrust: false });
     expect(r.lines.slice(1)).toEqual(['! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.']);
   });
+
+  it('does not ask for project trust unless the caller opts in', async () => {
+    const seen: unknown[] = [];
+    const { deps } = harness({ trust: async (_r, o) => { seen.push(o); return REPORT; } });
+    await applyRuntimeSurface('/p', 'codex', deps);
+    await applyRuntimeSurface('/p', 'codex', deps, { writeProjectTrust: true });
+    expect(seen).toEqual([{ writeProjectTrust: false }, { writeProjectTrust: true }]);
+  });
 });

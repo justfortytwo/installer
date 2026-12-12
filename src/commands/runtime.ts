@@ -15,7 +15,9 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AGENT_RUNTIME_ENV, parseAgentRuntime, type AgentRuntime } from '../agent.js';
 import { readEnvValue } from '../env.js';
-import { mergeEnvContent } from './init.js';
+import { DEFAULT_DB_PATH, mergeEnvContent, readProjectSetting } from './init.js';
+import { ONEIROS_OFF_LINE } from './update.js';
+import { reconcileOneiros, removeOneiros, restoreOneirosCheckpoint } from '../oneiros.js';
 import { loadPersonaManifest, renderPersona } from '../render.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { readIdentity } from '../state.js';
@@ -86,6 +88,25 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
   return 0;
 }
 
+/** Oneiros follows the runtime: off on Codex (job cancelled, checkpoint moved aside), back on for Claude when it was switched off before. */
+async function switchOneiros(root: string, runtime: AgentRuntime): Promise<string[]> {
+  const dbPath = readProjectSetting('DB_PATH', root) ?? DEFAULT_DB_PATH;
+  if (runtime === 'codex') {
+    const off = await removeOneiros(root, dbPath);
+    return [...(off.changed ? [ONEIROS_OFF_LINE] : []), ...off.problems.map((p) => `! ${p}`)];
+  }
+  const back = restoreOneirosCheckpoint(root);
+  const lines = back.problems.map((p) => `! ${p}`);
+  if (back.restored) {
+    try {
+      await reconcileOneiros(root, dbPath);
+    } catch (e) {
+      lines.push(`! could not register Oneiros again: ${(e as Error).message}`);
+    }
+  }
+  return lines;
+}
+
 /**
  * Bring the files that depend on the runtime in line with `runtime`: the boot
  * file (CLAUDE.md or AGENTS.md) re-rendered from the saved identity, the shipped
@@ -120,8 +141,9 @@ export async function applyRuntime(root: string, runtime: AgentRuntime): Promise
     lines.push(`! could not install skills: ${(e as Error).message}`);
     ok = false;
   }
+  lines.push(...await switchOneiros(root, runtime));
   if (existsSync(join(root, '.mcp.json'))) {
-    const surface = await applyRuntimeSurface(root, runtime);
+    const surface = await applyRuntimeSurface(root, runtime, undefined, { writeProjectTrust: true });
     lines.push(...surface.lines);
     if (!surface.ok) ok = false;
   } else if (runtime === 'codex') {

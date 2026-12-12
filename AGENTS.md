@@ -26,7 +26,7 @@ src/
   runtime.ts        foreground supervisor behind `fortytwo start` + .fortytwo/runtime.json ownership
   oneiros.ts        registers persona's nightly oneiros job and its memory checkpoint
   skills.ts         copies persona's shipped skills into .claude/skills (init + update; never overwrites a foreign file)
-  surface.ts        applyRuntimeSurface: on Codex writes .codex/config.toml, refreshes the gate hook and has Codex trust the project (init, update, `fortytwo runtime`); no-op on Claude
+  surface.ts        applyRuntimeSurface: on Codex writes .codex/config.toml, refreshes the gate hook and has Codex trust the project (init, update, `fortytwo runtime`); no-op on Claude. Oneiros is off on Codex: `removeOneiros` (oneiros.ts) cancels its job and renames `.fortytwo/oneiros/checkpoint.json` to `.disabled`, because the scheduler daemon re-seeds Oneiros on every start whenever the checkpoint file exists; `fortytwo runtime claude` renames it back and re-registers
   gate.ts           optional safety gate: the hook entry in .claude/settings.json is the single on/off switch; policy files come from assets/gate/ and are never overwritten
   schedules.ts      asks which built-in scheduler jobs run; the scheduler owns the list and .fortytwo/schedules.json
   onboard.ts        owner-profile draft: format, validation, diff against identity.json + memory, provenance

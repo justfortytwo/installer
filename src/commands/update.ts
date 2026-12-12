@@ -28,7 +28,7 @@ import {
 } from '../state.js';
 import { compareSemver, readInstalledVersion, readSelfCompatRanges, readSelfVersion, satisfiesRange } from '../engine.js';
 import { runDoctorChecks, defaultDoctorDeps, type CheckResult } from './doctor.js';
-import { reconcileOneiros } from '../oneiros.js';
+import { reconcileOneiros, removeOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { AGENT_RUNTIME_ENV, readAgentRuntime, type AgentRuntime } from '../agent.js';
 import { applyRuntimeSurface } from '../surface.js';
@@ -302,6 +302,9 @@ export async function reconcileRuntime(root: string, runtime: AgentRuntime | nul
   return migrateChatSafely(root, dbPath);
 }
 
+/** Printed when a switch to Codex turned Oneiros off. */
+export const ONEIROS_OFF_LINE = '✓ Oneiros (the nightly memory job) is switched off on Codex';
+
 export interface ReconcileIo { out: (s: string) => void; err: (s: string) => void }
 
 /**
@@ -328,6 +331,12 @@ export async function reconcileProject(
     for (const line of skillsReport(reconcileSkills(root, undefined, runtime), runtime)) io.out(`update: ${line}\n`);
   }
   const { moved, error } = await reconcileRuntime(root, runtime);
+  if (runtime === 'codex') {
+    const dbPath = readProjectSetting('DB_PATH', root) ?? DEFAULT_DB_PATH;
+    const off = await removeOneiros(root, dbPath);
+    if (off.changed) io.out(`update: ${ONEIROS_OFF_LINE}\n`);
+    for (const p of off.problems) io.out(`update: ! ${p}\n`);
+  }
   if (runtime) {
     // After .mcp.json is re-wired; a failing surface never aborts the update.
     const surface = await applyRuntimeSurface(root, runtime, undefined, { writeProjectTrust: false });

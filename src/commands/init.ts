@@ -23,7 +23,7 @@ import { writeIdentity, recordVersionSet } from '../state.js';
 import { renderPersona, loadPersonaManifest } from '../render.js';
 import { loadMemory, loadSibling, readInstalledVersion, readSelfCompatRanges, readSelfVersion, fetchOllamaModels, pullOllamaModel, siblingHasBin } from '../engine.js';
 import { homedir } from 'node:os';
-import { reconcileOneiros } from '../oneiros.js';
+import { reconcileOneiros, removeOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { applyRuntimeSurface } from '../surface.js';
 import {
@@ -751,9 +751,10 @@ export async function runInit(argv: string[]): Promise<number> {
   const render = renderPersona(identity, { root, runtime: agentRuntime });
   const skills = reconcileSkills(root, undefined, agentRuntime);
   writeMcpJson(root, opts.dbPath, ollamaBaseUrl);
-  const surface = await applyRuntimeSurface(root, agentRuntime);
+  const surface = await applyRuntimeSurface(root, agentRuntime, undefined, { writeProjectTrust: true });
   const provisionNotes = await provision({ ollamaBaseUrl, embedModel: EMBED_MODEL, dbPath: opts.dbPath });
   // Oneiros runs as an isolated Claude job; Codex has no equivalent.
+  const oneirosOff = agentRuntime === 'codex' ? await removeOneiros(root, opts.dbPath) : null;
   if (agentRuntime !== 'codex') await reconcileOneiros(root, opts.dbPath);
   const migration = await migrateChatSafely(root, opts.dbPath);
   const pins = recordInstalledSet(root);
@@ -775,6 +776,7 @@ export async function runInit(argv: string[]): Promise<number> {
   }
   for (const line of skillsReport(skills, agentRuntime)) out.write(`${line}\n`);
   for (const line of surface.lines) out.write(`${line}\n`);
+  for (const p of oneirosOff?.problems ?? []) out.write(`! ${p}\n`);
   if (agentRuntime === 'codex') out.write('! Oneiros (nightly memory consolidation) is off on Codex: Codex cannot run it isolated.\n');
   if (scheduleChoices) out.write(`${schedulesReport(scheduleChoices)}\n`);
   if (ownerZone) out.write(`✓ built-in schedule times are in ${ownerZone} (change with \`fortytwo schedules --timezone <name>\`)\n`);

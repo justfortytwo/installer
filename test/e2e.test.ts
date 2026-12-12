@@ -536,6 +536,45 @@ describe('e2e: codex runtime surface', () => {
     expect(existsSync(join(dir, '.codex'))).toBe(false);
   });
 
+  it('Oneiros follows the runtime: off on codex (job cancelled, checkpoint moved aside), back on for claude with the same baseline', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    const checkpoint = join(dir, '.fortytwo/oneiros/checkpoint.json');
+    const baseline = readFileSync(checkpoint, 'utf8');
+    const memory: any = await loadSibling('@justfortytwo/memory', dir);
+    const scheduler: any = await loadSibling('@justfortytwo/scheduler', dir);
+    const activeJobs = async (): Promise<number> => {
+      const h = memory.openDb(join(dir, 'db/fortytwo.db'));
+      try { return scheduler.listActive(h).filter((j: any) => j.kind === 'persona.oneiros').length; }
+      finally { await h.k.destroy(); h.raw.close(); }
+    };
+    expect(await activeJobs()).toBe(1);
+
+    const off = await quiet(() => runRuntimeCmd(['codex']));
+    expect(off.code).toBe(0);
+    expect(off.out).toContain('✓ Oneiros (the nightly memory job) is switched off on Codex');
+    expect(await activeJobs()).toBe(0);
+    expect(existsSync(checkpoint)).toBe(false);
+    expect(readFileSync(`${checkpoint}.disabled`, 'utf8')).toBe(baseline);
+
+    const again = await quiet(() => runRuntimeCmd(['codex']));
+    expect(again.out).not.toContain('Oneiros');
+
+    const back = await quiet(() => runRuntimeCmd(['claude']));
+    expect(back.code).toBe(0);
+    expect(readFileSync(checkpoint, 'utf8')).toBe(baseline);
+    expect(existsSync(`${checkpoint}.disabled`)).toBe(false);
+    expect(await activeJobs()).toBe(1);
+  });
+
+  it('the update reconcile on codex switches Oneiros off too', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    writeFileSync(join(dir, '.env'), readFileSync(join(dir, '.env'), 'utf8').replace('FORTYTWO_RUNTIME=claude', 'FORTYTWO_RUNTIME=codex'));
+    const io = capture2();
+    expect(await reconcileProject(dir, io.io)).toBe(true);
+    expect(io.out).toContain('update: ✓ Oneiros (the nightly memory job) is switched off on Codex');
+    expect(existsSync(join(dir, '.fortytwo/oneiros/checkpoint.json'))).toBe(false);
+  });
+
   it('runtime codex without a saved identity says so and exits 1', async () => {
     const { code, out } = await quiet(() => runRuntimeCmd(['codex']));
     expect(code).toBe(1);

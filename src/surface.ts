@@ -16,7 +16,7 @@ import { trustCodexProject, type TrustReport } from './codex-trust.js';
 import { enableGate, expectedCodexGateHook, gateState, type GateChange } from './gate.js';
 
 export interface SurfaceOptions {
-  /** Default true (always passed on explicitly, whatever trustCodexProject's own default is). False (used by `update`): never grant Codex project trust, only report that it is missing. */
+  /** Default false: Codex project trust is only granted when a caller opts in (init and `fortytwo runtime codex` do; `update` never does). */
   writeProjectTrust?: boolean;
 }
 
@@ -76,7 +76,7 @@ export async function applyRuntimeSurface(
   }
 
   try {
-    const report = await deps.trust(root, { writeProjectTrust: opts.writeProjectTrust ?? true });
+    const report = await deps.trust(root, { writeProjectTrust: opts.writeProjectTrust ?? false });
     if (!report.projectTrusted) {
       ok = false;
       lines.push('! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.');
