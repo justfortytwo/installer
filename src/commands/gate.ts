@@ -2,7 +2,7 @@
 //
 //   fortytwo gate        show the state, change nothing
 //   fortytwo gate on     hold outward and destructive actions for approval
-//   fortytwo gate off    remove the hook; Claude Code's own permissions apply again
+//   fortytwo gate off    remove the hook, for both runtimes; the runtime's own permissions apply again
 //
 // See ../gate.ts for what "on" means. Claude Code reads hooks when a session
 // starts, so a change reaches the running assistant only after a restart.
@@ -19,6 +19,7 @@ import {
   disableGate, enableGate, expectedCodexGateHook, gateState, type GateChange, type GateState,
 } from '../gate.js';
 import { liveRuntime } from '../runtime.js';
+import { RUNTIME_LABEL } from '../gate-carry.js';
 
 const usage = (hooksFile: string): string => `fortytwo gate [on|off]
 
@@ -40,6 +41,8 @@ export interface GateDeps {
   state: () => GateState;
   enable: () => GateChange;
   disable: () => GateChange;
+  /** Remove the gate hook for the OTHER runtime too (a runtime switch carries the gate over); throws when its file cannot be read. Omitted = not touched. */
+  disableOther?: () => GateChange;
   /** Whether `fortytwo start` is running for this project right now. */
   running: () => boolean;
   /** The project's agent runtime: where the hook lives and who must trust it. */
@@ -182,11 +185,24 @@ export async function performGate(deps: GateDeps, argv: string[]): Promise<numbe
     deps.out('Approve or deny from Telegram (buttons on the held action), or with `npx fortytwo-gate list` and `npx fortytwo-gate approve <id>`.\n');
     deps.out('It applies to every Claude Code session in this folder, including ones you open by hand.\n');
   } else {
-    if (!change.changed) {
-      deps.out('Safety gate is already off.\n');
-      return 0;
+    // Off means off for both runtimes: a switch may have carried the hook over.
+    const other = RUNTIME_LABEL[codex ? 'claude' : 'codex'];
+    let otherChanged = false;
+    let otherError: string | null = null;
+    try {
+      otherChanged = deps.disableOther?.().changed ?? false;
+    } catch (e) {
+      otherError = (e as Error).message;
     }
-    deps.out(`✓ safety gate off (hook removed from ${hooksFile}; policy files kept)\n`);
+    if (change.changed) deps.out(`✓ safety gate off (hook removed from ${hooksFile}; policy files kept)\n`);
+    if (otherChanged) deps.out(`✓ also removed the gate hook for ${other}\n`);
+    if (otherError !== null) deps.err(`! could not remove the gate hook for ${other}: ${otherError}\n`);
+    if (!change.changed && !otherChanged) {
+      deps.out('Safety gate is already off.\n');
+      return otherError === null ? 0 : 1;
+    }
+    deps.out(restartNote(deps));
+    return otherError === null ? 0 : 1;
   }
   deps.out(restartNote(deps));
   return 0;
@@ -205,6 +221,7 @@ export async function runGate(argv: string[]): Promise<number> {
     state: () => gateState(root, runtime),
     enable: () => enableGate(root, runtime),
     disable: () => disableGate(root, runtime),
+    disableOther: () => disableGate(root, runtime === 'codex' ? 'claude' : 'codex'),
     running: () => liveRuntime(root) !== null,
     runtime,
     // `gate on` is the owner asking: it may trust the project itself.

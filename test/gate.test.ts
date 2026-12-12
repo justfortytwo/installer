@@ -218,6 +218,33 @@ describe('fortytwo gate (command)', () => {
     expect(r.out).toBe('Safety gate is already off.\n');
   });
 
+  describe('off for both runtimes', () => {
+    const OFF = `✓ safety gate off (hook removed from ${SETTINGS_FILE}; policy files kept)\n`;
+    const RESTART = 'Restart Fortytwo to apply (Claude Code reads hooks when a session starts).\n';
+
+    it('prints exactly what it did before when .codex/hooks.json has no gate hook', async () => {
+      const r = await run(['off'], { disableOther: () => ({ changed: false, created: [] }) });
+      expect(r).toMatchObject({ code: 0, err: '', out: OFF + RESTART });
+      const already = await run(['off'], { disable: () => ({ changed: false, created: [] }), disableOther: () => ({ changed: false, created: [] }) });
+      expect(already.out).toBe('Safety gate is already off.\n');
+    });
+
+    it('also removes the Codex hook and says so', async () => {
+      const r = await run(['off'], { disableOther: () => ({ changed: true, created: [] }) });
+      expect(r).toMatchObject({ code: 0, err: '', out: `${OFF}✓ also removed the gate hook for Codex\n${RESTART}` });
+      const onlyOther = await run(['off'], { disable: () => ({ changed: false, created: [] }), disableOther: () => ({ changed: true, created: [] }) });
+      expect(onlyOther).toMatchObject({ code: 0, out: `✓ also removed the gate hook for Codex\n${RESTART}` });
+    });
+
+    it('an unreadable file for the other runtime is a ! line and exit 1; this runtime\'s hook is still removed', async () => {
+      const r = await run(['off'], { disableOther: () => { throw new Error('.codex/hooks.json is not valid JSON; fix it and run this again'); } });
+      expect(r.code).toBe(1);
+      expect(r.calls).toEqual(['off']);
+      expect(r.out).toBe(OFF + RESTART);
+      expect(r.err).toBe('! could not remove the gate hook for Codex: .codex/hooks.json is not valid JSON; fix it and run this again\n');
+    });
+  });
+
   it('reports a failure as "nothing was changed"', async () => {
     const r = await run(['on'], { enable: () => { throw new Error('boom'); } });
     expect(r.code).toBe(1);
@@ -504,6 +531,12 @@ describe('fortytwo gate (command) on Codex', () => {
     });
     expect(r.code).toBe(0);
     expect(r.out).toBe('✓ Codex already trusts this project and the gate hook (/h/config.toml)\nSafety gate is already on.\n');
+  });
+
+  it('off: also removes the Claude Code hook and says so', async () => {
+    const r = await run(['off'], { disableOther: () => ({ changed: true, created: [] }) });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('✓ safety gate off (hook removed from .codex/hooks.json; policy files kept)\n✓ also removed the gate hook for Claude Code\n');
   });
 
   it('off: removes the hook from .codex/hooks.json without touching trust', async () => {

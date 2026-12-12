@@ -110,7 +110,7 @@ gitignored `.fortytwo/identity.json`; neither is ever committed.
 | `forget`   | Permanently delete memories selected by `--id` / `--query` (semantic) / `--tag` / `--source` / `--since`/`--until` — previewed and confirmed (or `--yes`). Owner-only: it deletes via a library API, never exposed to the assistant. |
 | `unbind`   | Revoke a chat: `--chat-id <id>` or `--all` (optionally `--channel`). Removes it from the bridge's bindings db, so a chat paired with `pair` is refused from its next message, and from `identity.json`. `--all` also voids pairing codes that have not expired. An id still in `ALLOWED_CHAT_IDS` keeps access; unbind names it so you can remove it from `.env`. |
 | `runtime`  | Show the agent runtime (`claude` or `codex`), or switch with `fortytwo runtime claude` / `fortytwo runtime codex`. Saves `FORTYTWO_RUNTIME` in `.env`, rewrites the boot file and skills for that runtime and, on Codex, the Codex config. A safety gate that is on carries over to the new runtime. Refused while Fortytwo is running: `fortytwo stop` first. See [Codex](#codex). |
-| `gate` | Show or change the optional [safety gate](#the-safety-gate-optional): `gate on` holds outward and destructive actions for your approval, `gate off` removes it. Off by default; restart Fortytwo to apply. |
+| `gate` | Show or change the optional [safety gate](#the-safety-gate-optional): `gate on` holds outward and destructive actions for your approval, `gate off` removes it, for both runtimes (Claude Code and Codex). Off by default; restart Fortytwo to apply. |
 | `schedules` | Show or change which built-in schedules run (daily briefing, open-thread sweep, weekly learn-review). In a terminal it asks about each one; `--list` only shows; `--set all`, `--set none` or `--set <job,job>` decides without asking. `--timezone <IANA name>` (e.g. `Europe/Rome`, or `utc`) sets the clock their times are on: `init` saves your zone on a new install, an existing install stays on UTC until you set it. Touches only `.fortytwo/schedules.json`; restart Fortytwo to apply. |
 
 Run `fortytwo <verb> --help` for verb-specific options.
@@ -256,7 +256,7 @@ new one (on Codex it also has Codex trust the exact hook) and prints `✓ safety
 gate carried over to Codex` (or `Claude Code`). If that fails (a gate older
 than 1.1.0, Codex unreachable or not trusting the hook), it prints `! the safety
 gate was on for …; it is OFF on …: <reason>. Run \`fortytwo gate on\`.` and
-exits 1. The old runtime's hook file is left as it is. `fortytwo init --runtime
+exits 1; running the same `fortytwo runtime` again retries it. The old runtime's hook file is left as it is, and `fortytwo gate off` removes the hook for both runtimes. `fortytwo init --runtime
 <x>` over an install saved with the other runtime does the same.
 
 `fortytwo runtime claude` saves the choice, writes `CLAUDE.md` again and installs

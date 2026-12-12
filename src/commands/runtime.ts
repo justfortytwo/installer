@@ -129,9 +129,10 @@ async function switchOneiros(root: string, runtime: AgentRuntime): Promise<strin
  * Bring the files that depend on the runtime in line with `runtime`: the boot
  * file (CLAUDE.md or AGENTS.md) re-rendered from the saved identity, the shipped
  * skills, and, once .mcp.json exists, the Codex config surface. Context files
- * are not touched. When `from` (the runtime being left) has the safety gate
- * switched on and `runtime` does not, the gate is switched on for `runtime`
- * too (../gate-carry.ts); if that fails the result is not ok.
+ * are not touched. When the other runtime has the safety gate switched on and
+ * `runtime` does not, the gate is switched on for `runtime` too
+ * (../gate-carry.ts), also on a re-run with the same runtime (a retry); if that
+ * fails the result is not ok. `from` undefined (unreadable saved value) skips it.
  */
 export async function applyRuntime(
   root: string,
@@ -140,8 +141,10 @@ export async function applyRuntime(
 ): Promise<{ lines: string[]; ok: boolean }> {
   const lines: string[] = [];
   let ok = true;
-  // Before the surface step, so on Codex the new hook is trusted there.
-  const carry = from === undefined ? null : startGateCarry(root, from, runtime);
+  // Before the surface step, so on Codex the new hook is trusted there. Measured
+  // against the other runtime even when the runtime is unchanged, so a run after
+  // a failed carry-over tries again.
+  const carry = from === undefined ? null : startGateCarry(root, runtime === 'codex' ? 'claude' : 'codex', runtime);
   const identity = readIdentity(root);
   if (!identity) {
     lines.push('! no saved identity: run `fortytwo init` first');
