@@ -9,7 +9,7 @@
 // reply of the wrong shape) is a CodexUnavailableError; a value is returned
 // only when it was parsed completely.
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { copyFileSync, existsSync, readdirSync, realpathSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
@@ -274,16 +274,40 @@ export function codexUserConfigPath(env: NodeJS.ProcessEnv = process.env): strin
 
 const BACKUP_INFIX = '.fortytwo-backup-';
 
-/** Copies the user config next to itself once; null when there is no file yet. */
+/** Sort key of a backup name's suffix: `<stamp>` or `<stamp>-<n>` (n numeric, so -10 sorts after -2). */
+function backupOrder(suffix: string): [string, number] {
+  const m = /^(.*?)(?:-(\d+))?$/.exec(suffix);
+  return [m?.[1] ?? suffix, m?.[2] ? Number(m[2]) : 0];
+}
+
+/**
+ * The backup of the user config for a run that is about to write it; null when
+ * there is no file yet. A new `config.toml.fortytwo-backup-<time>` (with `-1`,
+ * `-2`… when that name exists) unless the newest existing backup is
+ * byte-identical to the file, which is then returned. Never overwrites one.
+ */
 export function backupUserConfig(env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): string | null {
   const path = codexUserConfigPath(env);
   if (!existsSync(path)) return null;
   const dir = dirname(path);
   const prefix = basename(path) + BACKUP_INFIX;
-  const existing = readdirSync(dir).filter((f) => f.startsWith(prefix)).sort();
-  if (existing[0]) return join(dir, existing[0]);
+  const existing = readdirSync(dir)
+    .filter((f) => f.startsWith(prefix))
+    .map((f) => ({ f, key: backupOrder(f.slice(prefix.length)) }))
+    .sort((a, b) => (a.key[0] < b.key[0] ? -1 : a.key[0] > b.key[0] ? 1 : a.key[1] - b.key[1]));
+  const newest = existing.at(-1);
+  const current = readFileSync(path);
+  if (newest && readFileSync(join(dir, newest.f)).equals(current)) return join(dir, newest.f);
   const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  const target = join(dir, prefix + stamp);
-  copyFileSync(path, target);
-  return target;
+  for (let n = 0; ; n++) {
+    const target = join(dir, prefix + stamp + (n === 0 ? '' : `-${n}`));
+    if (existsSync(target)) continue;
+    try {
+      copyFileSync(path, target, constants.COPYFILE_EXCL);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+    return target;
+  }
 }

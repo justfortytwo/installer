@@ -184,19 +184,27 @@ describe('trustCodexProject', () => {
     expect(fakeState().hooks?.state?.[userKey]).toBeUndefined();
   });
 
-  it('backs up an existing user config once, right before the first write', async () => {
+  it('backs up the user config in each run that writes, right before its first write', async () => {
     writeFileSync(join(home, 'config.toml'), 'model = "x"\n');
     hooksFile([GATE_CMD(root)]);
     const first = await trustCodexProject(root, ours(), deps(), TRUST);
     expect(first.backup).not.toBeNull();
     expect(readFileSync(first.backup!, 'utf8')).toBe('model = "x"\n');
     const second = await trustCodexProject(root, ours(), deps(), TRUST);
-    expect(second.backup).toBeNull();
+    expect(second.backup).toBeNull(); // no write, no backup
     hooksFile([GATE_CMD(join(root, 'moved'))]);
     const third = await trustCodexProject(root, { command: GATE_CMD(join(root, 'moved')) }, deps(), TRUST);
     expect(third.hooksTrusted).toEqual([keyOf(0)]);
-    expect(third.backup).toBeNull(); // only a backup made in this run is reported
+    expect(third.backup).toBe(first.backup); // the file is unchanged: the newest backup already holds it
     expect(readdirSync(home).filter((f) => f.includes('fortytwo-backup'))).toHaveLength(1);
+    writeFileSync(join(home, 'config.toml'), 'model = "y"\n');
+    hooksFile([GATE_CMD(join(root, 'again'))]);
+    const fourth = await trustCodexProject(root, { command: GATE_CMD(join(root, 'again')) }, deps(), TRUST);
+    expect(fourth.backup).not.toBeNull();
+    expect(fourth.backup).not.toBe(first.backup);
+    expect(readFileSync(fourth.backup!, 'utf8')).toBe('model = "y"\n');
+    expect(readFileSync(first.backup!, 'utf8')).toBe('model = "x"\n');
+    expect(readdirSync(home).filter((f) => f.includes('fortytwo-backup'))).toHaveLength(2);
   });
 
   it('throws after the project write when hooks.json has errors, with the report attached', async () => {

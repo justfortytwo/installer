@@ -17,8 +17,8 @@
 // from other config layers (user, managed) are the owner's: never trusted
 // here, and not a failure either.
 
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   backupUserConfig, codexUserConfigPath, listHooks, readEffectiveConfig, withCodex, writeConfigValue,
   type CodexDeps, type CodexHook, type CodexSession,
@@ -34,7 +34,7 @@ export interface TrustReport {
   hooksTrusted: string[];
   /** Key of the gate hook Codex lists as trusted and enabled after this call (empty when no hook was expected). */
   hooksListed: string[];
-  /** Backup of the user config made by this call; null when none was made (no write, no file, or an earlier backup exists). */
+  /** This call's backup of the user config (made now, or the newest one when it is byte-identical); null when nothing was written or there is no file. */
   backup: string | null;
   /** Codex's user config file, where the trust entries live. */
   userConfig: string;
@@ -132,11 +132,8 @@ export function trustCodexProject(
   const beforeWrite = (): void => {
     if (backedUp) return;
     backedUp = true;
-    // backupUserConfig returns an older backup when one exists; report only one made now.
-    const dir = dirname(report.userConfig);
-    const before = new Set(existsSync(dir) ? readdirSync(dir) : []);
-    const made = backupUserConfig(env);
-    report.backup = made !== null && !before.has(basename(made)) ? made : null;
+    // This run's backup: a new copy, or the newest one when it already holds the file.
+    report.backup = backupUserConfig(env);
   };
 
   return withCodex(realRoot, async (s) => {

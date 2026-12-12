@@ -1,6 +1,6 @@
 // Tests for the `codex app-server` client against the fake in test/fixtures.
 // Nothing here starts the real codex or touches the real ~/.codex.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -176,19 +176,35 @@ describe('user config', () => {
     expect(codexUserConfigPath({ HOME: '/h', CODEX_HOME: '' })).toBe('/h/.codex/config.toml');
   });
 
-  it('backupUserConfig copies once and returns null without a file', () => {
+  it('backupUserConfig makes a backup per run, reuses an identical newest one, never overwrites', () => {
     const e = { CODEX_HOME: join(dir, 'codex-home') };
     expect(backupUserConfig(e)).toBeNull();
     const cfg = join(dir, 'codex-home', 'config.toml');
+    const backups = () => readdirSync(join(dir, 'codex-home')).filter((f) => f.includes('.fortytwo-backup-')).sort();
     writeFileSync(cfg, 'model = "x"\n');
     const now = new Date('2026-01-02T03:04:05Z');
     const first = backupUserConfig(e, now);
-    expect(first).not.toBeNull();
+    expect(first).toBe(join(dir, 'codex-home', 'config.toml.fortytwo-backup-20260102T030405Z'));
     expect(readFileSync(first!, 'utf8')).toBe('model = "x"\n');
+    // Unchanged file: the newest backup already holds it.
+    expect(backupUserConfig(e, new Date('2026-01-03T03:04:05Z'))).toBe(first);
+    expect(backups()).toHaveLength(1);
+    // Changed file: a new backup, the old one untouched.
     writeFileSync(cfg, 'model = "y"\n');
     const second = backupUserConfig(e, new Date('2026-02-02T03:04:05Z'));
-    expect(second).toBe(first);
+    expect(second).toBe(join(dir, 'codex-home', 'config.toml.fortytwo-backup-20260202T030405Z'));
+    expect(readFileSync(second!, 'utf8')).toBe('model = "y"\n');
     expect(readFileSync(first!, 'utf8')).toBe('model = "x"\n');
+    // Same second, different content: a suffixed name, nothing overwritten.
+    writeFileSync(cfg, 'model = "z"\n');
+    const third = backupUserConfig(e, new Date('2026-02-02T03:04:05Z'));
+    expect(third).toBe(`${second}-1`);
+    expect(readFileSync(second!, 'utf8')).toBe('model = "y"\n');
+    writeFileSync(cfg, 'model = "w"\n');
+    expect(backupUserConfig(e, new Date('2026-02-02T03:04:05Z'))).toBe(`${second}-2`);
+    // The newest is the highest suffix, so an identical file reuses it.
+    expect(backupUserConfig(e, new Date('2026-02-02T03:04:05Z'))).toBe(`${second}-2`);
+    expect(backups()).toHaveLength(4);
     expect(existsSync(cfg)).toBe(true);
   });
 });
