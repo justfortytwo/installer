@@ -47,7 +47,8 @@ beforeEach(() => {
   process.env.FORTYTWO_BIN_DIR = join(dir, 'user-bin'); // never touch the real user's PATH dirs
   setEnv.push('FORTYTWO_BIN_DIR');
   // Codex is never the real one: a missing binary and a private CODEX_HOME unless a test installs the fake.
-  for (const k of ['CODEX_BIN', 'CODEX_HOME', 'FAKE_CODEX_STATE', 'FAKE_CODEX_MODE', 'FAKE_CODEX_HOOKS_DISABLED']) savedEnv.set(k, process.env[k]);
+  // FORTYTWO_RUNTIME is saved too: tests delete it, afterEach restores the previous value.
+  for (const k of ['CODEX_BIN', 'CODEX_HOME', 'FAKE_CODEX_STATE', 'FAKE_CODEX_MODE', 'FAKE_CODEX_HOOKS_DISABLED', 'FORTYTWO_RUNTIME']) savedEnv.set(k, process.env[k]);
   process.env.CODEX_BIN = join(dir, 'no-such-codex');
   process.env.CODEX_HOME = join(dir, 'codex-home');
   cwd0 = process.cwd();
