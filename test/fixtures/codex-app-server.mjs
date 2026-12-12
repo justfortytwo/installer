@@ -6,6 +6,7 @@
 //                     nullerror: success replies that also carry `"error": null`
 // Extra argv after `app-server` is ignored (tests use it to tag the process for pgrep).
 //   FAKE_CODEX_LOGIN  exit code of `login status` (default 0)
+//   FAKE_CODEX_HOOKS_DISABLED=1  hooks/list reports every hook with enabled: false
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -108,7 +109,7 @@ function hooksList() {
         const trustStatus = stored === currentHash ? 'trusted' : stored ? 'modified' : 'untrusted';
         result.hooks.push({
           key, eventName: event, handlerType: 'command', command: hook.command ?? '',
-          enabled: true, trustStatus, currentHash, sourcePath: file, source: 'project',
+          enabled: process.env.FAKE_CODEX_HOOKS_DISABLED !== '1', trustStatus, currentHash, sourcePath: file, source: 'project',
         });
       });
     });

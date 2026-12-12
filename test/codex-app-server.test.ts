@@ -2,8 +2,7 @@
 // Nothing here starts the real codex or touches the real ~/.codex.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CodexUnavailableError,
@@ -14,8 +13,7 @@ import {
   withCodex,
   writeConfigValue,
 } from '../src/codex-app-server.js';
-
-const FIXTURE = resolve(__dirname, 'fixtures', 'codex-app-server.mjs');
+import { fakeCodexPids, makeFakeCodex } from './helpers/codex.js';
 
 let dir: string;
 let root: string;
@@ -27,12 +25,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 }
 
 function fixturePids(): string[] {
-  try {
-    return execFileSync('pgrep', ['-f', '--', `--tag=${dir}`], { encoding: 'utf8' })
-      .split('\n').filter(Boolean);
-  } catch {
-    return [];
-  }
+  return fakeCodexPids(dir);
 }
 
 beforeEach(() => {
@@ -41,9 +34,7 @@ beforeEach(() => {
   mkdirSync(join(root, '.codex'), { recursive: true });
   mkdirSync(join(dir, 'codex-home'));
   state = join(dir, 'state.json');
-  bin = join(dir, 'fake-codex');
-  writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${FIXTURE}" "$@" --tag=${dir}\n`);
-  chmodSync(bin, 0o755);
+  bin = makeFakeCodex(dir);
 });
 
 afterEach(() => {

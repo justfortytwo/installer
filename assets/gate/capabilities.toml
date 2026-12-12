@@ -29,6 +29,8 @@ default_tier = "external"
 # --- own workspace ---
 "Write" = "internal"
 "Edit" = "internal"
+# Codex edits files with apply_patch: same tier as Write/Edit.
+"apply_patch" = "internal"
 "NotebookEdit" = "internal"
 "TodoWrite" = "internal"
 "Skill" = "internal"

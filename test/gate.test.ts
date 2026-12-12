@@ -1,12 +1,12 @@
 // `fortytwo gate on|off`: the optional safety gate is a hook entry in the
 // project's .claude/settings.json plus two owner-tunable policy files.
 import { describe, it, expect, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ALLOWLIST_FILE, MANIFEST_FILE, SETTINGS_FILE,
-  disableGate, enableGate, findGateHook, gateAssetsDir, gateOn, gateState, hookCommand,
+  ALLOWLIST_FILE, CODEX_HOOKS_FILE, MANIFEST_FILE, MIN_CODEX_GATE, SETTINGS_FILE,
+  codexHookCommand, disableGate, enableGate, findGateHook, gateAssetsDir, gateOn, gateState, hookCommand,
   withGateHook, withoutGateHook,
 } from '../src/gate.js';
 import { performGate, type GateDeps } from '../src/commands/gate.js';
@@ -16,13 +16,13 @@ const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 /** A project with (or without) the gate package installed. */
-function project(withGate = true): string {
+function project(withGate = true, version = '0.1.2'): string {
   const root = mkdtempSync(join(tmpdir(), 'fortytwo-gate-'));
   dirs.push(root);
   if (withGate) {
     const pkg = join(root, 'node_modules', '@justfortytwo', 'gate');
     mkdirSync(join(pkg, 'dist'), { recursive: true });
-    writeFileSync(join(pkg, 'package.json'), '{"name":"@justfortytwo/gate","version":"0.1.2"}');
+    writeFileSync(join(pkg, 'package.json'), `{"name":"@justfortytwo/gate","version":"${version}"}`);
     writeFileSync(join(pkg, 'dist', 'gate-hook.js'), '');
   }
   return root;
@@ -141,6 +141,7 @@ describe('shipped policy', () => {
     expect(manifest).toMatch(/^"mcp__fortytwo-scheduler__cancel_job" = "irreversible"$/m);
     expect(manifest).not.toMatch(/^"mcp__fortytwo-scheduler__\*"/m);
     expect(manifest).toMatch(/^"Skill" = "internal"$/m);
+    expect(manifest).toMatch(/^"apply_patch" = "internal"$/m);
     for (const f of [SETTINGS_FILE, '.claude/policy/', ALLOWLIST_FILE, '.gate/', '.mcp.json', '.env', 'state/', 'node_modules/', '.git', '.git/']) {
       expect(manifest).toContain(`"${f}",`);
     }
@@ -156,61 +157,77 @@ describe('shipped policy', () => {
 });
 
 describe('fortytwo gate (command)', () => {
-  function run(argv: string[], over: Partial<GateDeps> = {}) {
+  async function run(argv: string[], over: Partial<GateDeps> = {}) {
     const out: string[] = [];
     const err: string[] = [];
     const calls: string[] = [];
-    const code = performGate({
+    const code = await performGate({
       state: () => ({ hook: null, installed: true, manifest: false, allowlist: false }),
       enable: () => { calls.push('on'); return { changed: true, created: [MANIFEST_FILE] }; },
       disable: () => { calls.push('off'); return { changed: true, created: [] }; },
       running: () => false,
+      runtime: 'claude',
+      trust: async () => { throw new Error('trust must not run on claude'); },
       out: (s) => out.push(s), err: (s) => err.push(s),
       ...over,
     }, argv);
     return { code, out: out.join(''), err: err.join(''), calls };
   }
 
-  it('shows the state and changes nothing without an argument', () => {
-    const off = run([]);
+  it('shows the state and changes nothing without an argument', async () => {
+    const off = await run([]);
     expect(off).toMatchObject({ code: 0, calls: [] });
     expect(off.out).toMatch(/Safety gate: off/);
-    const on = run(['status'], { state: () => ({ hook: 'node x/gate-hook.js', installed: true, manifest: true, allowlist: true }) });
+    const on = await run(['status'], { state: () => ({ hook: 'node x/gate-hook.js', installed: true, manifest: true, allowlist: true }) });
     expect(on.out).toMatch(/Safety gate: on/);
     expect(on.out).not.toMatch(/refused/);
   });
 
-  it('says so when the gate is on but cannot work', () => {
-    const r = run([], { state: () => ({ hook: 'node x/gate-hook.js', installed: true, manifest: false, allowlist: false }) });
+  it('says so when the gate is on but cannot work', async () => {
+    const r = await run([], { state: () => ({ hook: 'node x/gate-hook.js', installed: true, manifest: false, allowlist: false }) });
     expect(r.out).toMatch(/Every tool call is being refused: .*capabilities\.toml is missing/);
   });
 
-  it('turns it on and off, and asks for a restart when fortytwo is running', () => {
-    const on = run(['on'], { running: () => true });
+  it('turns it on and off, and asks for a restart when fortytwo is running', async () => {
+    const on = await run(['on'], { running: () => true });
     expect(on).toMatchObject({ code: 0, calls: ['on'] });
     expect(on.out).toMatch(/safety gate on/);
     expect(on.out).toMatch(/restart it to apply/);
-    const off = run(['off']);
+    const off = await run(['off']);
     expect(off).toMatchObject({ code: 0, calls: ['off'] });
     expect(off.out).toMatch(/safety gate off/);
     expect(off.out).toMatch(/Restart Fortytwo to apply/);
   });
 
-  it('reports an unchanged state without a restart note', () => {
-    const r = run(['off'], { disable: () => ({ changed: false, created: [] }) });
+  it('prints the Claude Code text unchanged', async () => {
+    const r = await run(['on']);
+    expect(r.out).toBe([
+      `✓ wrote ${MANIFEST_FILE}`,
+      `✓ safety gate on (hook added to ${SETTINGS_FILE})`,
+      `Held: everything not listed as safe in ${MANIFEST_FILE}, and any Bash command not in ${ALLOWLIST_FILE}.`,
+      'Approve or deny from Telegram (buttons on the held action), or with `npx fortytwo-gate list` and `npx fortytwo-gate approve <id>`.',
+      'It applies to every Claude Code session in this folder, including ones you open by hand.',
+      'Restart Fortytwo to apply (Claude Code reads hooks when a session starts).',
+      '',
+    ].join('\n'));
+    expect((await run(['--help'])).out).toContain(`Adds the gate's hook to ${SETTINGS_FILE} and`);
+  });
+
+  it('reports an unchanged state without a restart note', async () => {
+    const r = await run(['off'], { disable: () => ({ changed: false, created: [] }) });
     expect(r.out).toBe('Safety gate is already off.\n');
   });
 
-  it('reports a failure as "nothing was changed"', () => {
-    const r = run(['on'], { enable: () => { throw new Error('boom'); } });
+  it('reports a failure as "nothing was changed"', async () => {
+    const r = await run(['on'], { enable: () => { throw new Error('boom'); } });
     expect(r.code).toBe(1);
     expect(r.err).toBe('gate: boom. Nothing was changed.\n');
   });
 
-  it('rejects anything else', () => {
-    expect(run(['enable']).code).toBe(2);
-    expect(run(['on', 'now']).code).toBe(2);
-    expect(run(['--help'])).toMatchObject({ code: 0, calls: [] });
+  it('rejects anything else', async () => {
+    expect((await run(['enable'])).code).toBe(2);
+    expect((await run(['on', 'now'])).code).toBe(2);
+    expect(await run(['--help'])).toMatchObject({ code: 0, calls: [] });
   });
 });
 
@@ -225,5 +242,187 @@ describe('fortytwo start with the gate on', () => {
   it('does nothing with the gate off', () => {
     expect('TELEGRAM_APPROVALS' in applyStartFlags({}, none, false)).toBe(false);
     expect('TELEGRAM_APPROVALS' in applyStartFlags({}, none)).toBe(false);
+  });
+});
+
+describe('the gate on Codex: hook command', () => {
+  const GATE = '/g/node_modules/@justfortytwo/gate';
+  const real = () => { const d = realpathSync(mkdtempSync(join(tmpdir(), 'fortytwo-gate-'))); dirs.push(d); return d; };
+
+  it('quotes a plain path, a space, a quote and a dollar', () => {
+    const plain = real();
+    expect(codexHookCommand(plain, GATE))
+      .toBe(`CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='${plain}' node '${GATE}/dist/gate-hook.js' --runtime codex`);
+    for (const name of ['my project', "it's", 'a$HOME']) {
+      const root = join(real(), name);
+      mkdirSync(root);
+      const q = `'${root.replace(/'/g, `'\\''`)}'`;
+      expect(codexHookCommand(root, GATE)).toBe(`CLAUDE_PROJECT_DIR= FORTYTWO_ROOT=${q} node '${GATE}/dist/gate-hook.js' --runtime codex`);
+    }
+    const odd = join(real(), "it's");
+    mkdirSync(odd);
+    expect(codexHookCommand(odd, GATE)).toContain(`/it'\\''s'`);
+  });
+
+  it('resolves a symlinked root to the real path', () => {
+    const target = real();
+    const link = join(real(), 'link');
+    symlinkSync(target, link);
+    expect(codexHookCommand(link, GATE)).toContain(`FORTYTWO_ROOT='${target}' `);
+  });
+});
+
+describe('the gate on Codex: files', () => {
+  const codex = () => {
+    const root = realpathSync(project(true, MIN_CODEX_GATE));
+    return { root, cmd: codexHookCommand(root, join(root, 'node_modules', '@justfortytwo', 'gate')) };
+  };
+  const hooks = (root: string) => JSON.parse(readFileSync(join(root, CODEX_HOOKS_FILE), 'utf8'));
+
+  it('refuses a gate older than MIN_CODEX_GATE and writes nothing', () => {
+    const root = project(true, '1.0.9');
+    expect(() => enableGate(root, 'codex')).toThrow(/1\.0\.9.*1\.1\.0/);
+    expect(existsSync(join(root, '.codex'))).toBe(false);
+    expect(existsSync(join(root, MANIFEST_FILE))).toBe(false);
+  });
+
+  it('on writes .codex/hooks.json and the policy files; off removes only the hook', () => {
+    const { root, cmd } = codex();
+    expect(enableGate(root, 'codex')).toEqual({ changed: true, created: [MANIFEST_FILE, ALLOWLIST_FILE] });
+    expect(hooks(root)).toEqual({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd }] }] } });
+    expect(existsSync(join(root, SETTINGS_FILE))).toBe(false);
+    expect(gateState(root, 'codex')).toEqual({ hook: cmd, installed: true, manifest: true, allowlist: true, stale: false, patchTier: true });
+    expect(enableGate(root, 'codex')).toEqual({ changed: false, created: [] });
+    expect(disableGate(root, 'codex')).toEqual({ changed: true, created: [] });
+    expect(hooks(root)).toEqual({});
+    expect(existsSync(join(root, MANIFEST_FILE))).toBe(true);
+    expect(gateState(root, 'codex')).toMatchObject({ hook: null, stale: false });
+  });
+
+  it('keeps other hooks and replaces a stale gate command in place', () => {
+    const { root, cmd } = codex();
+    mkdirSync(join(root, '.codex'));
+    const mine = { matcher: 'Bash', hooks: [{ type: 'command', command: 'mine.sh' }] };
+    const old = `CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/old' node '/old/gate-hook.js' --runtime codex`;
+    writeFileSync(join(root, CODEX_HOOKS_FILE), JSON.stringify({
+      other: 1,
+      hooks: { PreToolUse: [mine, { matcher: '*', hooks: [{ type: 'command', command: old, timeout: 30 }] }], Stop: [{ hooks: [] }] },
+    }));
+    expect(gateState(root, 'codex')).toMatchObject({ hook: old, stale: true });
+    expect(enableGate(root, 'codex').changed).toBe(true);
+    expect(hooks(root)).toEqual({
+      other: 1,
+      hooks: { PreToolUse: [mine, { matcher: '*', hooks: [{ type: 'command', command: cmd, timeout: 30 }] }], Stop: [{ hooks: [] }] },
+    });
+    expect(gateState(root, 'codex').stale).toBe(false);
+  });
+
+  it('never overwrites an unparseable hooks.json, and refuses a symlinked one', () => {
+    const { root } = codex();
+    mkdirSync(join(root, '.codex'));
+    writeFileSync(join(root, CODEX_HOOKS_FILE), '{ not json');
+    expect(() => enableGate(root, 'codex')).toThrow(/\.codex\/hooks\.json is not valid JSON/);
+    expect(() => disableGate(root, 'codex')).toThrow(/\.codex\/hooks\.json/);
+    expect(readFileSync(join(root, CODEX_HOOKS_FILE), 'utf8')).toBe('{ not json');
+    expect(existsSync(join(root, MANIFEST_FILE))).toBe(false);
+
+    const other = codex().root;
+    const elsewhere = join(other, 'elsewhere.json');
+    writeFileSync(elsewhere, '{}');
+    mkdirSync(join(other, '.codex'));
+    symlinkSync(elsewhere, join(other, CODEX_HOOKS_FILE));
+    expect(() => enableGate(other, 'codex')).toThrow(/symbolic link/);
+    expect(readFileSync(elsewhere, 'utf8')).toBe('{}');
+    expect(existsSync(join(other, MANIFEST_FILE))).toBe(false);
+  });
+
+  it('reports patchTier from the manifest and leaves Claude settings alone', () => {
+    const { root } = codex();
+    mkdirSync(join(root, '.claude', 'policy'), { recursive: true });
+    writeFileSync(join(root, MANIFEST_FILE), 'default_tier = "external"\n');
+    enableGate(root, 'codex');
+    expect(gateState(root, 'codex').patchTier).toBe(false);
+    expect(gateState(root)).toEqual({ hook: null, installed: true, manifest: true, allowlist: true });
+  });
+});
+
+describe('fortytwo gate (command) on Codex', () => {
+  const CMD = "CLAUDE_PROJECT_DIR= FORTYTWO_ROOT='/p' node '/p/node_modules/@justfortytwo/gate/dist/gate-hook.js' --runtime codex";
+  const onState = { hook: CMD, installed: true, manifest: true, allowlist: true, stale: false, patchTier: true };
+  const okTrust = { projectTrusted: true, wroteProject: true, hooksTrusted: ['k'], hooksListed: ['k'], backup: '/h/config.toml.fortytwo-backup-1', userConfig: '/h/config.toml' };
+
+  async function run(argv: string[], over: Partial<GateDeps> = {}) {
+    const out: string[] = [];
+    const err: string[] = [];
+    const calls: string[] = [];
+    const code = await performGate({
+      state: () => onState,
+      enable: () => { calls.push('on'); return { changed: true, created: [] }; },
+      disable: () => { calls.push('off'); return { changed: true, created: [] }; },
+      running: () => false,
+      runtime: 'codex',
+      trust: async () => { calls.push('trust'); return okTrust; },
+      out: (s) => out.push(s), err: (s) => err.push(s),
+      ...over,
+    }, argv);
+    return { code, out: out.join(''), err: err.join(''), calls };
+  }
+
+  it('on: writes the files, then has Codex trust the hook', async () => {
+    const r = await run(['on']);
+    expect(r).toMatchObject({ code: 0, calls: ['on', 'trust'], err: '' });
+    expect(r.out).toContain('✓ safety gate on (hook added to .codex/hooks.json)\n');
+    expect(r.out).toContain('✓ Codex trusts this project and the gate hook (/h/config.toml; backup: /h/config.toml.fortytwo-backup-1)\n');
+    expect(r.out).not.toMatch(/apply_patch/);
+    expect(r.out).toContain('every Codex session');
+    expect(r.out).not.toMatch(/Claude Code/);
+    expect(r.out.indexOf('safety gate on')).toBeLessThan(r.out.indexOf('Codex trusts'));
+  });
+
+  it('on: warns when the manifest has no apply_patch line', async () => {
+    const r = await run(['on'], { state: () => ({ ...onState, patchTier: false }) });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`! ${MANIFEST_FILE} has no "apply_patch" line: every Codex file edit will wait for approval. Add \`"apply_patch" = "internal"\` next to Write/Edit to let workspace edits through.\n`);
+  });
+
+  it('on: says the gate is OFF and exits 1 when Codex does not trust the hook', async () => {
+    const r = await run(['on'], { trust: async () => { throw new Error('codex app-server timed out after 15000 ms'); } });
+    expect(r.code).toBe(1);
+    expect(r.err).toBe('! the hook is written but Codex does not trust it yet, so the gate is OFF: codex app-server timed out after 15000 ms. Fix it and run `fortytwo gate on` again.\n');
+  });
+
+  it('on: says the gate is OFF when Codex does not list the gate hook', async () => {
+    const r = await run(['on'], { trust: async () => ({ ...okTrust, hooksTrusted: [], hooksListed: [] }) });
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/the gate is OFF: Codex does not list the gate hook/);
+  });
+
+  it('on: still checks trust when the hook was already in place', async () => {
+    const r = await run(['on'], {
+      enable: () => ({ changed: false, created: [] }),
+      trust: async () => ({ ...okTrust, wroteProject: false, hooksTrusted: [], backup: null }),
+    });
+    expect(r.code).toBe(0);
+    expect(r.out).toBe('✓ Codex already trusts this project and the gate hook (/h/config.toml)\nSafety gate is already on.\n');
+  });
+
+  it('off: removes the hook from .codex/hooks.json without touching trust', async () => {
+    const r = await run(['off']);
+    expect(r).toMatchObject({ code: 0, calls: ['off'] });
+    expect(r.out).toContain('✓ safety gate off (hook removed from .codex/hooks.json; policy files kept)\n');
+    expect(r.out).toContain('Codex reads hooks');
+  });
+
+  it('status is offline and points to doctor for trust', async () => {
+    const r = await run([], { state: () => ({ ...onState, stale: true, patchTier: false }) });
+    expect(r.calls).toEqual([]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(CMD);
+    expect(r.out).toContain(CODEX_HOOKS_FILE);
+    expect(r.out).toMatch(/out of date/);
+    expect(r.out).toMatch(/"apply_patch"/);
+    expect(r.out.endsWith('Whether Codex trusts the hook is checked by `fortytwo doctor`.\n')).toBe(true);
+    const off = await run([], { state: () => ({ hook: null, installed: true, manifest: false, allowlist: false, stale: false, patchTier: false }) });
+    expect(off.out).toMatch(/Safety gate: off\. Codex's own/);
   });
 });
