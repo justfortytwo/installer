@@ -179,14 +179,19 @@ export function renderPersona(identity: Identity, opts: RenderOptions = {}): Ren
   const runtime = opts.runtime ?? 'claude';
   const outputOf = (f: PersonaFile): string =>
     runtime === 'codex' ? (f.outputs?.codex ?? (f.output === CLAUDE_BOOT ? CODEX_BOOT : f.output)) : f.output;
-  if (runtime === 'codex') {
-    // Fail before writing anything: two entries on one path would silently overwrite each other.
-    const seen = new Set<string>();
-    for (const f of files) {
-      const p = resolve(root, outputOf(f));
-      if (seen.has(p)) throw new Error(`renderPersona: two persona files resolve to the same output: ${outputOf(f)}`);
-      seen.add(p);
-    }
+  // Fail before writing anything: an empty output or the project root itself
+  // (writeFileSync would hit the directory), a path outside the project, or, on
+  // Codex, two entries on one path (they would silently overwrite each other).
+  const projectRoot = resolve(root);
+  const seen = new Set<string>();
+  for (const f of files) {
+    const output = outputOf(f);
+    if (!output.trim()) throw new Error(`renderPersona: empty output path for ${f.template}`);
+    const p = resolve(projectRoot, output);
+    if (p === projectRoot) throw new Error(`renderPersona: output path is the project root: ${output}`);
+    if (!p.startsWith(projectRoot + sep)) throw new Error(`renderPersona: output path escapes project root: ${output}`);
+    if (runtime === 'codex' && seen.has(p)) throw new Error(`renderPersona: two persona files resolve to the same output: ${output}`);
+    seen.add(p);
   }
   const bootPath = resolve(root, CODEX_BOOT);
   for (const f of files) {

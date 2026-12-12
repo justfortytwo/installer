@@ -225,6 +225,27 @@ describe('renderPersona — Codex runtime', () => {
     expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f }))).toThrow(/escapes project root/);
   });
 
+  it('refuses an empty outputs.codex or one that is the project root, before writing anything', () => {
+    for (const codex of ['', '.', './', `${dir}`]) {
+      const f: PersonaFile[] = [
+        { template: 'OWNER.md.tmpl', output: 'context/OWNER.md', mode: 'captured' },
+        { template: 'CLAUDE.md.tmpl', output: 'CLAUDE.md', mode: 'managed', outputs: { codex } },
+      ];
+      expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f })), JSON.stringify(codex))
+        .toThrow(codex === '' ? /^renderPersona: empty output path for CLAUDE\.md\.tmpl$/ : /^renderPersona: output path is the project root: /);
+      expect(existsSync(join(dir, 'context/OWNER.md'))).toBe(false);
+    }
+  });
+
+  it('refuses an empty output on Claude too, before writing anything', () => {
+    const f: PersonaFile[] = [
+      { template: 'OWNER.md.tmpl', output: 'context/OWNER.md', mode: 'captured' },
+      { template: 'CLAUDE.md.tmpl', output: '', mode: 'managed' },
+    ];
+    expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f, runtime: 'claude' }))).toThrow(/^renderPersona: empty output path for CLAUDE\.md\.tmpl$/);
+    expect(existsSync(join(dir, 'context/OWNER.md'))).toBe(false);
+  });
+
   it('keeps the two runtimes apart: each render writes only its own boot file', () => {
     renderPersona(identity(), opts(tplWith('# codex {{agent_name}}')));
     const codexText = readFileSync(join(dir, 'AGENTS.md'), 'utf8');

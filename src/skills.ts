@@ -62,20 +62,25 @@ export function reconcileSkills(root: string, personaPackageDir?: string, runtim
   const skillsDir = SKILLS_OUTPUT_DIRS[runtime];
   const outDir = join(projectRoot, skillsDir);
 
-  for (const entry of manifest.skills ?? []) {
-    // Defense-in-depth, same as renderPersona: the manifest ships in the trusted
-    // persona package, but a path must never escape its root. Outputs are also
-    // confined to .claude/skills, since this runs unattended on every update.
+  // Defense-in-depth, same as renderPersona: the manifest ships in the trusted
+  // persona package, but a path must never escape its root. Outputs are also
+  // confined to the runtime's skills dir, since this runs unattended on every
+  // update. Every entry is checked before any file is written.
+  const planned = (manifest.skills ?? []).map((entry) => {
     const srcPath = resolve(pkgDir, entry.source);
     if (!srcPath.startsWith(pkgDir + sep)) {
       throw new Error(`reconcileSkills: source path escapes the persona package: ${entry.source}`);
     }
     const output = skillOutput(entry, runtime);
+    if (!output.trim()) throw new Error(`reconcileSkills: empty output path for ${entry.source}`);
     const outPath = resolve(projectRoot, output);
     if (!outPath.startsWith(outDir + sep)) {
       throw new Error(`reconcileSkills: output path is outside ${skillsDir}: ${output}`);
     }
+    return { srcPath, output, outPath };
+  });
 
+  for (const { srcPath, output, outPath } of planned) {
     if (throughSymlink(projectRoot, outPath)) { result.foreign.push(output); continue; }
 
     const shipped = readFileSync(srcPath, 'utf8');

@@ -131,6 +131,19 @@ describe('reconcileSkills on Codex', () => {
     }
   });
 
+  it('refuses an empty outputs.codex before writing any skill', () => {
+    const root = tmp();
+    const skills = [
+      { source: 'skills/demo/SKILL.md', output: OUT },
+      { source: 'skills/demo/SKILL.md', output: '.claude/skills/two/SKILL.md', outputs: { codex: '' } },
+    ];
+    expect(() => reconcileSkills(root, persona(skills), 'codex')).toThrow(/^reconcileSkills: empty output path for skills\/demo\/SKILL\.md$/);
+    expect(existsSync(join(root, COUT))).toBe(false);
+    for (const codex of ['.', '.agents/skills']) {
+      expect(() => reconcileSkills(tmp(), persona(entry({ outputs: { codex } })), 'codex'), codex).toThrow(/outside \.agents\/skills/);
+    }
+  });
+
   it("keeps the owner's own skill file", () => {
     const root = tmp();
     mkdirSync(dirname(join(root, COUT)), { recursive: true });
