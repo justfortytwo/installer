@@ -1,7 +1,8 @@
 # @justfortytwo/installer
 
 The all-in-one installer and lifecycle CLI for **fortytwo** — a personal
-assistant built on Claude Code. One package ships two bins:
+assistant built around an agent runtime: Claude Code or OpenAI Codex CLI
+(one per install, see [Codex](#codex)). One package ships two bins:
 
 - **`create-fortytwo`** — the install-time alias; with no verb it runs `init`.
 - **`fortytwo`** — the everyday lifecycle alias for the verbs below.
@@ -48,7 +49,7 @@ To remove it: delete the launcher (`init` prints its path) and, per project,
 
 You only install **this** package — `init` installs the engine packages it needs
 on demand (`@justfortytwo/gate`, `/memory`, `/persona`, `/telegram`, `/scheduler`, `/transcript`).
-`/memory` is pinned to exact `2.0.0`, `/telegram` to exact `1.2.0`, `/persona` to exact `1.2.0`, `/scheduler` to exact `2.1.2`,
+`/gate` is `^1.1.0` (Codex needs 1.1.0 or later). `/memory` is pinned to exact `2.0.0`, `/telegram` to exact `1.2.0`, `/persona` to exact `1.3.0`, `/scheduler` to exact `2.1.2`,
 and `/transcript` to `^1.0.1` (see `fortytwo.compat` in `package.json`); telegram
 and scheduler pull in `@justfortytwo/runner` themselves, so the installer never
 installs runner directly. Engine versions live only in `package.json`
@@ -80,9 +81,9 @@ operator interface over both:
 
 1. **The npm engine.** The reusable machinery — the memory MCP server, the
    safety gate, the channel adapters, and the local embedder — published as
-   `@justfortytwo/*` packages and wired in as Claude Code plugins. This is
+   `@justfortytwo/*` packages and wired in as Claude Code plugins or, on Codex, through `.codex/config.toml`. This is
    shared, versioned code.
-2. **The scaffolded persona.** `CLAUDE.md` + `context/*` — who the assistant is
+2. **The scaffolded persona.** `CLAUDE.md` (`AGENTS.md` on Codex) + `context/*` — who the assistant is
    and who it serves. This is **not** a plugin. It is per-user, personal, and
    gitignored. The CLI **scaffolds** it by rendering the `@justfortytwo/persona`
    package's `templates/` (guided by its `manifest.json`) against your captured
@@ -99,7 +100,7 @@ gitignored `.fortytwo/identity.json`; neither is ever committed.
 | `start`    | Run fortytwo in the foreground: load the project `.env` (the shell/container env wins over it), start every installed and configured service (the Telegram bridge needs `TELEGRAM_BOT_TOKEN`; the scheduler daemon needs nothing), prefix and forward their logs, and stop them all on Ctrl+C/SIGTERM. If a service exits, the others are stopped and `start` exits non-zero. It never daemonizes or restarts anything — see [Running as a service](#running-as-a-service). |
 | `status`   | Show whether fortytwo, the Telegram bridge and the scheduler are running, and whether memory is configured. Exits 0 when `fortytwo start` is running, 3 when not (usable as a health check). |
 | `stop`     | Stop the `fortytwo start` running for this project. It signals only the process recorded in `.fortytwo/runtime.json`, and only while that record's heartbeat is fresh and its OS process-start identity matches; it never looks for processes by name. |
-| `init`     | Install any missing engine packages, pin this CLI into the project and install the `fortytwo` launcher (see [The `fortytwo` command](#the-fortytwo-command)), then capture your assistant's name + owner details (interactive, or via flags/env for CI). Writes `.fortytwo/identity.json`, secrets + `ALLOWED_CHAT_IDS` to `.env`, wires `.mcp.json`, renders the persona, provisions local infra (pulls the embedder model, migrates the memory DB), and records the installed version set. |
+| `init`     | `--runtime claude\|codex` picks the agent runtime (see [Codex](#codex)). Install any missing engine packages, pin this CLI into the project and install the `fortytwo` launcher (see [The `fortytwo` command](#the-fortytwo-command)), then capture your assistant's name + owner details (interactive, or via flags/env for CI). Writes `.fortytwo/identity.json`, secrets + `ALLOWED_CHAT_IDS` to `.env`, wires `.mcp.json`, renders the persona, provisions local infra (pulls the embedder model, migrates the memory DB), and records the installed version set. |
 | `pair`     | Issue a one-time `/login` pairing code, persisted to the bridge's bindings db so the running bridge can redeem it (the dynamic counterpart to the static `ALLOWED_CHAT_IDS` allowlist). Refuses, and tells you to run `fortytwo start`, when Telegram isn't running; `--force` issues a code anyway (for a bridge you run yourself). |
 | `doctor`   | Health-check the engine: check Gate package compatibility (`POLICY_SCHEMA_VERSION`) and memory's `MEMORY_TOOL_CONTRACT_VERSION` match what this CLI expects, confirm the memory DB is migrated, cross-check installed sibling versions against the declared compatibility ranges, check the embedder model is pulled (warn-only), and report whether the optional safety gate is on. |
 | `update`   | Resolve the latest in-range version of each **installed** engine package (plus `@justfortytwo/transcript` when memory is installed and it is missing), install it, rotate the rollback baseline, then run `doctor` to verify. `--dry-run` reports the resolved set without installing. |
@@ -108,13 +109,14 @@ gitignored `.fortytwo/identity.json`; neither is ever committed.
 | `onboard`  | Review and save the owner profile drafted by the onboarding interview (see [Owner onboarding](#owner-onboarding-optional)). Shows what would change, with where each claim came from, and saves only what you confirm in a terminal. `--dry-run` only shows; `--draft <path>` reviews another file. |
 | `forget`   | Permanently delete memories selected by `--id` / `--query` (semantic) / `--tag` / `--source` / `--since`/`--until` — previewed and confirmed (or `--yes`). Owner-only: it deletes via a library API, never exposed to the assistant. |
 | `unbind`   | Revoke a chat: `--chat-id <id>` or `--all` (optionally `--channel`). Removes it from the bridge's bindings db, so a chat paired with `pair` is refused from its next message, and from `identity.json`. `--all` also voids pairing codes that have not expired. An id still in `ALLOWED_CHAT_IDS` keeps access; unbind names it so you can remove it from `.env`. |
+| `runtime`  | Show the agent runtime (`claude` or `codex`), or switch with `fortytwo runtime claude` / `fortytwo runtime codex`. Saves `FORTYTWO_RUNTIME` in `.env`, rewrites the boot file and skills for that runtime and, on Codex, the Codex config. Restart Fortytwo to apply. See [Codex](#codex). |
 | `gate` | Show or change the optional [safety gate](#the-safety-gate-optional): `gate on` holds outward and destructive actions for your approval, `gate off` removes it. Off by default; restart Fortytwo to apply. |
 | `schedules` | Show or change which built-in schedules run (daily briefing, open-thread sweep, weekly learn-review). In a terminal it asks about each one; `--list` only shows; `--set all`, `--set none` or `--set <job,job>` decides without asking. `--timezone <IANA name>` (e.g. `Europe/Rome`, or `utc`) sets the clock their times are on: `init` saves your zone on a new install, an existing install stays on UTC until you set it. Touches only `.fortytwo/schedules.json`; restart Fortytwo to apply. |
 
 Run `fortytwo <verb> --help` for verb-specific options.
 
 > **Status:** `init`, `start`, `status`, `stop`, `pair`, `doctor`, `forget`,
-> `unbind`, `update`, `rollback`, `enrich` and `onboard` are functional — `update` resolves latest-in-range from npm,
+> `unbind`, `update`, `rollback`, `enrich`, `onboard`, `runtime`, `gate` and `schedules` are functional — `update` resolves latest-in-range from npm,
 > installs, rotates the rollback ledger, and post-verifies with `doctor`;
 > `rollback` restores the recorded previous set.
 
@@ -211,6 +213,97 @@ store and the gate, not the bridge, lets the action run once. Set
 If you wire the gate's hook yourself (as a plugin, for example), ask for the
 buttons explicitly with `fortytwo start --telegram-approvals` or
 `TELEGRAM_APPROVALS=1`.
+
+## Codex
+
+fortytwo drives one agent runtime per install: Claude Code (the default) or
+OpenAI Codex CLI. Codex needs the `codex` command on your `PATH` (or `CODEX_BIN`
+pointing at it) and a `codex login`.
+
+### Choosing the runtime
+
+```sh
+fortytwo init --runtime codex     # or FORTYTWO_RUNTIME=codex; Claude Code when unset
+fortytwo runtime                  # show the current runtime
+fortytwo runtime claude           # switch back (or: fortytwo runtime codex)
+```
+
+The choice is saved as `FORTYTWO_RUNTIME` in `.env`. A value set in the shell
+overrides `.env` for commands run there. Switch with `fortytwo runtime`, not by
+running `init` again. Restart Fortytwo after a switch.
+
+### What is written where
+
+| | Claude Code | Codex |
+|---|---|---|
+| Boot file | `CLAUDE.md` | `AGENTS.md` |
+| Skills | `.claude/skills/` | `.agents/skills/` |
+| fortytwo MCP servers | `.mcp.json` | `.mcp.json`, plus a managed block in `.codex/config.toml` |
+| Gate hook (`gate on`) | `.claude/settings.json` | `.codex/hooks.json` |
+| Gate policy | `.claude/policy/capabilities.toml`, `rules/bash-allowlist.jsonl` | the same files |
+
+An `AGENTS.md` you wrote yourself (no fortytwo marker) is left alone and
+reported; fortytwo then has no boot file on Codex until you move yours aside and
+run `fortytwo runtime codex`. A skill you wrote is left alone the same way.
+
+`.mcp.json` stays the place to edit MCP settings and env. The block in
+`.codex/config.toml` (the `fortytwo-memory` and `fortytwo-scheduler` entries) is
+generated from it and rewritten by `init`, `update` and `fortytwo runtime
+codex`. Your own text outside the block is kept. Some layouts of your own
+`.codex/config.toml` are refused with a line number instead of being changed.
+The block copies the env values of `.mcp.json`, so `.codex/config.toml` can hold
+the same secrets: keep `.codex/` out of git. The installer does not edit
+`.gitignore`; add `.codex/` yourself.
+
+### Trust
+
+Codex ignores a project's config and hooks until it trusts the project, and it
+skips a hook that is untrusted or has changed since it was trusted. So `init`,
+`fortytwo runtime codex` and `fortytwo gate on` ask Codex (through `codex
+app-server`; the file is never edited by hand) to trust this project and the
+exact gate hook. The entries live in your user config, `~/.codex/config.toml`
+(or `$CODEX_HOME/config.toml`). Before the first write, the installer copies
+that file next to itself (`config.toml.fortytwo-backup-<time>`), once.
+
+`fortytwo update` never grants project trust. It only re-trusts the gate hook of
+a project Codex already trusts, and otherwise says what to run.
+
+### The gate on Codex
+
+`fortytwo gate on` writes the hook to `.codex/hooks.json` and needs
+`@justfortytwo/gate` 1.1.0 or later. Only this project's exact hook is trusted;
+another hook that looks like the gate is not, and `gate on` refuses. Any change
+to the hook (for example after the project moves) makes Codex distrust it:
+run `fortytwo gate on` again. `fortytwo doctor` fails with "the gate is OFF"
+when the hook is missing, untrusted, changed, disabled or stale.
+
+The shipped `capabilities.toml` has an `"apply_patch" = "internal"` line, the
+tier of Codex file edits. A manifest without it holds every Codex file edit for
+approval; add the line to let edits inside the project through. A held call on
+Codex is denied and the session is frozen until you approve it; see the gate's
+README for the details.
+
+### What differs on Codex
+
+- **Oneiros is off.** Switching to Codex cancels its job and renames
+  `.fortytwo/oneiros/checkpoint.json` to `.disabled`; `fortytwo runtime claude`
+  moves it back and registers the job again.
+- **Web search** is disabled in fortytwo runs. A Codex session you open by hand
+  can still search, and the gate does not see it.
+- **Services.** `fortytwo start` on Codex skips a service whose package does not
+  declare `"fortytwo": { "runtimes": [..., "codex"] }` in its `package.json`.
+  Telegram and the scheduler run on Codex only from the versions that declare
+  it; `fortytwo update` installs them. With nothing to run, `start` exits 1.
+
+### `fortytwo doctor` on Codex
+
+Besides the engine checks, `doctor` reports: `codex` (runnable, version),
+`codex login`, `codex project trust`, `codex mcp servers` (`fortytwo-memory`, and
+`fortytwo-scheduler` when `.mcp.json` has it), `boot file` (`AGENTS.md` with the
+fortytwo marker), `oneiros` (a failure while it is still registered) and `web
+search` (information only). The `safety gate` check becomes required when the
+gate is on. `doctor` only reads: it never grants trust. An unreadable
+`FORTYTWO_RUNTIME` is a failure of its own, and `status` shows the runtime.
 
 ## Running as a service
 

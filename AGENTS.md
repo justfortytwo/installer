@@ -2,16 +2,16 @@
 
 ## Purpose
 
-`@justfortytwo/installer` is the all-in-one install and lifecycle CLI for **fortytwo**, a personal assistant built on Claude Code. One entry point (`dist/index.js`) ships as two bins:
+`@justfortytwo/installer` is the all-in-one install and lifecycle CLI for **fortytwo**, a personal assistant built around an agent runtime: Claude Code (default) or OpenAI Codex CLI, one per install (`FORTYTWO_RUNTIME`). One entry point (`dist/index.js`) ships as two bins:
 
 - `create-fortytwo` runs `init` when called with no verb.
 - `fortytwo <verb>` is used day to day.
 
-The verbs are `init`, `start`, `status`, `stop`, `pair`, `schedules`, `doctor`, `update`, `rollback`, `enrich`, `onboard`, `forget` and `unbind` (see README.md for what each does).
+The verbs are `init`, `start`, `status`, `stop`, `pair`, `schedules`, `gate`, `runtime`, `doctor`, `update`, `rollback`, `enrich`, `onboard`, `forget` and `unbind` (see README.md for what each does).
 
 The CLI covers both of fortytwo's surfaces:
 1. **The npm engine**: the `@justfortytwo/{memory,gate,persona,telegram,scheduler,transcript}` packages.
-2. **The scaffolded persona**: `CLAUDE.md` and `context/*`, rendered from the `@justfortytwo/persona` templates against `.fortytwo/identity.json`. This surface is per-user and gitignored. It is not a plugin.
+2. **The scaffolded persona**: the boot file (`CLAUDE.md`, or `AGENTS.md` on Codex) and `context/*`, rendered from the `@justfortytwo/persona` templates against `.fortytwo/identity.json`. This surface is per-user and gitignored. It is not a plugin.
 
 ## Layout
 
@@ -21,11 +21,16 @@ src/
   engine.ts         project-rooted sibling lookup (findSiblingDir) + dynamic import, installed-version lookup,
                     fortytwo.compat reader, minimal semver caret matcher, Ollama + migration probes
   state.ts          .fortytwo/identity.json (answers) + .fortytwo/state.json (version set / rollback ledger)
+  agent.ts          AgentRuntime ('claude'|'codex'), FORTYTWO_RUNTIME parsing and resolution (flag, env, saved .env, prompt)
+  env.ts            readEnvValue: one value from a project .env
+  codex-app-server.ts  client for `codex app-server` (withCodex, listHooks, readEffectiveConfig, writeConfigValue, user-config backup); every failure is a CodexUnavailableError
+  codex-config.ts   the managed `[mcp_servers.*]` block in .codex/config.toml generated from .mcp.json (syncCodexConfig, mergeCodexConfig, CODEX_MCP_SERVERS)
+  codex-trust.ts    trustCodexProject: has Codex trust the project and the exact gate hook, then proves it by re-listing
   render.ts         persona renderer (managed vs captured outputs, idempotent)
   shim.ts           the user-level `fortytwo` launcher (POSIX sh) init installs on PATH
   runtime.ts        foreground supervisor behind `fortytwo start` + .fortytwo/runtime.json ownership
   oneiros.ts        registers persona's nightly oneiros job and its memory checkpoint
-  skills.ts         copies persona's shipped skills into .claude/skills (init + update; never overwrites a foreign file)
+  skills.ts         copies persona's shipped skills into .claude/skills (.agents/skills on Codex) (init + update; never overwrites a foreign file)
   surface.ts        applyRuntimeSurface: on Codex writes .codex/config.toml, refreshes the gate hook and has Codex trust the project (init, update, `fortytwo runtime`); no-op on Claude. Oneiros is off on Codex: `removeOneiros` (oneiros.ts) cancels its job and renames `.fortytwo/oneiros/checkpoint.json` to `.disabled`, because the scheduler daemon re-seeds Oneiros on every start whenever the checkpoint file exists; `fortytwo runtime claude` renames it back and re-registers
   agent-check.ts    readRuntimeSafe/invalidRuntimeMessage: FORTYTWO_RUNTIME read without throwing, for doctor/status/start
   codex-probe.ts    probeCodex: the READ-ONLY CodexProbe behind `doctor` on Codex (version, login, trust, MCP servers, gate hooks)
@@ -41,9 +46,12 @@ src/
     pair.ts, unbind.ts, forget.ts
     enrich.ts       `fortytwo enrich`: list empty persona fields by topic, or merge --answers into identity.json; re-render (performEnrich with injected deps)
     onboard.ts      `fortytwo onboard`: confirm-then-save the interview draft (performOnboard with injected deps)
+    runtime.ts      `fortytwo runtime [claude|codex]`: show or switch the runtime; applyRuntime re-renders the boot file, skills, Codex surface and Oneiros (performRuntime with injected deps)
     gate.ts         `fortytwo gate [on|off]`: thin command over ../gate.ts (performGate with injected deps)
     schedules.ts    `fortytwo schedules`: list/ask/--set the built-in schedule choice (performSchedules with injected deps)
 test/               vitest suites (*.test.ts), incl. e2e.test.ts
+  helpers/codex.ts, fixtures/codex-app-server.mjs   fake `codex` launcher + app-server fixture used by every Codex test
+  codex-real.test.ts   opt-in against the real codex: `FORTYTWO_REAL_CODEX=1 npx vitest run test/codex-real.test.ts` (skipped by default; needs codex on PATH, no login)
 .github/workflows/ci.yml   delegates to justfortytwo/.github node-ci.yml
 ```
 
@@ -61,6 +69,7 @@ Requires Node >= 20 (`engines`). Node 20 or 22 LTS is recommended because memory
 
 - `test/e2e.test.ts` and the doctor/forget/pair paths import the **real** sibling packages, for example `@justfortytwo/memory` with its `FakeEmbedder` and a real sqlite DB. These siblings are not declared in `package.json` at all (only in `fortytwo.compat`), so `npm ci` does **not** install them. Locally, those tests need the siblings resolvable through `node_modules`, either installed or linked. In CI, the shared workflow takes `siblings: "gate memory persona telegram scheduler transcript"`; it must list every `fortytwo.compat` package, or e2e `init` runs a real `npm install` in the sandbox that prunes the linked siblings. `linkEngineInto` throws early if one is missing.
 - Tests use `mkdtempSync(tmpdir())` sandboxes, and e2e tests `process.chdir` into them. Restore cwd and env in `afterEach`. A test that chdirs into a sandbox and needs real siblings must call `linkEngineInto(dir)` (`test/helpers/engine.ts`), since siblings resolve from the project, not from this repo.
+- **Tests never start the real `codex`.** They use the fake launcher (`makeFakeCodex`, `CODEX_BIN`) and a temp `CODEX_HOME`; pass the env through `deps.env`, never mutate the process env without restoring it. Only `test/codex-real.test.ts` uses the real binary, and only with `FORTYTWO_REAL_CODEX` set.
 - Unit tests target the pure, exported helpers rather than the fs/spawn wrappers. Examples: `resolveAnswers`, `mergeEnvContent`, `buildMcpConfig`, `engineInstallSpecs`, `pickLatestInRange`, `performUpdate`/`performRollback` with injected deps, and `runDoctorChecks(deps)`. Keep new logic in that testable form.
 
 ## Code conventions
@@ -95,6 +104,13 @@ Requires Node >= 20 (`engines`). Node 20 or 22 LTS is recommended because memory
   - `doctor` reads `<dirname(DB_PATH)>/scheduler.heartbeat`, which must match `heartbeatPath()` in `../scheduler/src/heartbeat.ts`. Its stale threshold is 90s (3 × the scheduler's 30s poll).
   - If you change a path on one side, change it on the other side too.
 - **Doctor, status and start on Codex:** `runDoctorChecks` reads `deps.agentRuntime()`; absent or `claude` returns exactly the Claude checks. On Codex one `deps.codex()` probe (`probeCodex`: `--version`, `login status`, one app-server session for config + hooks; it never writes trust, never calls `writeConfigValue`, never throws) adds `codex`, `codex login`, `codex project trust`, `codex mcp servers` (`fortytwo-memory`, plus `fortytwo-scheduler` only when `.mcp.json` has it), `boot file` (AGENTS.md with `MANAGED_MARKER`), `oneiros` (required failure while `.fortytwo/oneiros/checkpoint.json` exists, else a warn row) and `web search`. `safety gate` becomes REQUIRED when the gate is wired: exactly one hook Codex lists from this project's `.codex/hooks.json` naming `gate-hook`, command === `expectedCodexGateHook(root).command`, PreToolUse, `trusted`, enabled, no hook errors, not `stale`; otherwise `the gate is OFF: …; run \`fortytwo gate on\``, because Codex silently ignores a hook it does not trust. An invalid `FORTYTWO_RUNTIME` is a required `runtime` failure (the rest runs as Claude); `status` shows `Runtime    invalid ("x")` and `start` refuses with exit 1. `planServices(root, env, specs, runtime)` on Codex skips a service whose package.json lacks `"fortytwo": { "runtimes": [..., "codex"] }` (missing/unparseable = claude only; `fortytwo update` is the fix); on Claude the field is never read. `start` on Codex with nothing runnable exits 1 with `nothing to start on the codex runtime yet`. Tests reaching the default probe must set `CODEX_BIN` to the fake launcher and `CODEX_HOME` to a temp dir.
+- **Codex surface (`surface.ts`, `codex-*.ts`):**
+  - Trust goes through `codex app-server` (`config/value/write`), never by editing `~/.codex/config.toml`; the user config is copied once to `config.toml.fortytwo-backup-<time>` before the first write.
+  - Project trust is opt-in: `trustCodexProject(..., { writeProjectTrust: true })`. `init`, `fortytwo runtime codex` and `gate on` pass it; `update` never does (it only re-trusts the gate hook of an already trusted project, and says what to run otherwise).
+  - Trust is by exact hook: only the command `expectedCodexGateHook(root)` from this project's `.codex/hooks.json`, on PreToolUse. A look-alike in that file fails the call; look-alikes from other config layers are ignored. A changed command is untrusted again to Codex.
+  - The managed block is always last in `.codex/config.toml`, between `BLOCK_START` and `BLOCK_END`; owner text outside it is kept, CRLF is kept, and layouts the block would break (a `fortytwo-*` server defined outside it, keys after it without a table header) are refused with a line number. Only `CODEX_MCP_SERVERS` (`fortytwo-memory`, `fortytwo-scheduler`) are copied from `.mcp.json`, with `default_tools_approval_mode = "approve"`, so do not widen that list by name pattern. `.mcp.json` stays the source of truth; the file can hold the same secrets (the installer adds no `.gitignore` entry for `.codex/`).
+  - Oneiros is off on Codex: the checkpoint is renamed to `.disabled`, and `fortytwo runtime claude` restores it and re-registers the job.
+  - A service runs on Codex only when its package.json declares `"fortytwo": { "runtimes": [..., "codex"] }` (`planServices`).
 - `doctor` checks fail as **required** or as warn-only. Ollama/embedder and the scheduler daemon are warn-only. It asserts the gate's `POLICY_SCHEMA_VERSION` and memory's `MEMORY_TOOL_CONTRACT_VERSION`.
 - Some docs are stale. The header comment in `src/index.ts` still says update/rollback/forget "await publish", but they are wired. The README's list of auto-installed packages leaves out `scheduler`, which is now in `fortytwo.compat`. Treat code and `package.json` as the source of truth.
 
