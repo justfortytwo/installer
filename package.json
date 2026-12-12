@@ -48,8 +48,8 @@
     "comment": "Compatibility contract this CLI version was authored against — the SINGLE source of truth for engine sibling versions (deliberately not peerDependencies: npm would hard-fail installer upgrades with ERESOLVE whenever an installed sibling sits outside the new range). init installs these ranges, doctor cross-checks the *installed* siblings against them, update resolves latest-in-range and records the set into .fortytwo/state.json for rollback.",
     "compat": {
       "@justfortytwo/memory": "2.0.0",
-      "@justfortytwo/gate": "^1.0.0",
-      "@justfortytwo/persona": "1.2.0",
+      "@justfortytwo/gate": "^1.1.0",
+      "@justfortytwo/persona": "1.3.0",
       "@justfortytwo/telegram": "1.2.0",
       "@justfortytwo/scheduler": "2.1.2",
       "@justfortytwo/transcript": "^1.0.1"
