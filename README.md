@@ -104,12 +104,12 @@ gitignored `.fortytwo/identity.json`; neither is ever committed.
 | `pair`     | Issue a one-time `/login` pairing code, persisted to the bridge's bindings db so the running bridge can redeem it (the dynamic counterpart to the static `ALLOWED_CHAT_IDS` allowlist). Refuses, and tells you to run `fortytwo start`, when Telegram isn't running; `--force` issues a code anyway (for a bridge you run yourself). |
 | `doctor`   | Health-check the engine: check Gate package compatibility (`POLICY_SCHEMA_VERSION`) and memory's `MEMORY_TOOL_CONTRACT_VERSION` match what this CLI expects, confirm the memory DB is migrated, cross-check installed sibling versions against the declared compatibility ranges, check the embedder model is pulled (warn-only), and report whether the optional safety gate is on. |
 | `update`   | Resolve the latest in-range version of each **installed** engine package (plus `@justfortytwo/transcript` when memory is installed and it is missing), install it, rotate the rollback baseline, then run `doctor` to verify. `--dry-run` reports the resolved set without installing. |
-| `rollback` | Re-install the previous version set recorded before the last `update`, then run `doctor`. Manual by design — never auto-triggered, so you can inspect a bad upgrade first. |
+| `rollback` | Re-install the previous version set recorded before the last `update`, then run `doctor`. Manual by design — never auto-triggered, so you can inspect a bad upgrade first. On Codex with the gate on, it refuses (changing nothing) a set whose `@justfortytwo/gate` is older than 1.1.0, which has no Codex mode: run `fortytwo gate off` or `fortytwo runtime claude` first. |
 | `enrich`   | List the persona fields that are still empty (mostly the optional ones `init` skips), grouped by topic: the persona file whose template uses them, with a count and the field keys. `owner_email` and `owner_address` appear under "contact (saved in identity.json only)". It then names the next step: ask your assistant "help me fill in my profile"; it interviews you by topic and writes a draft that `fortytwo onboard` saves. Each run also re-renders the persona (managed files rewritten, files you already have under `context/` kept), so a file you moved aside is written again. `--answers <file.json>` saves values for empty fields from a JSON file, prints what changed and re-renders; for each changed answer it names the kept files that use it. |
 | `onboard`  | Review and save the owner profile drafted by the onboarding interview (see [Owner onboarding](#owner-onboarding-optional)). Shows what would change, with where each claim came from, and saves only what you confirm in a terminal. `--dry-run` only shows; `--draft <path>` reviews another file. |
 | `forget`   | Permanently delete memories selected by `--id` / `--query` (semantic) / `--tag` / `--source` / `--since`/`--until` — previewed and confirmed (or `--yes`). Owner-only: it deletes via a library API, never exposed to the assistant. |
 | `unbind`   | Revoke a chat: `--chat-id <id>` or `--all` (optionally `--channel`). Removes it from the bridge's bindings db, so a chat paired with `pair` is refused from its next message, and from `identity.json`. `--all` also voids pairing codes that have not expired. An id still in `ALLOWED_CHAT_IDS` keeps access; unbind names it so you can remove it from `.env`. |
-| `runtime`  | Show the agent runtime (`claude` or `codex`), or switch with `fortytwo runtime claude` / `fortytwo runtime codex`. Saves `FORTYTWO_RUNTIME` in `.env`, rewrites the boot file and skills for that runtime and, on Codex, the Codex config. Restart Fortytwo to apply. See [Codex](#codex). |
+| `runtime`  | Show the agent runtime (`claude` or `codex`), or switch with `fortytwo runtime claude` / `fortytwo runtime codex`. Saves `FORTYTWO_RUNTIME` in `.env`, rewrites the boot file and skills for that runtime and, on Codex, the Codex config. A safety gate that is on carries over to the new runtime. Refused while Fortytwo is running: `fortytwo stop` first. See [Codex](#codex). |
 | `gate` | Show or change the optional [safety gate](#the-safety-gate-optional): `gate on` holds outward and destructive actions for your approval, `gate off` removes it. Off by default; restart Fortytwo to apply. |
 | `schedules` | Show or change which built-in schedules run (daily briefing, open-thread sweep, weekly learn-review). In a terminal it asks about each one; `--list` only shows; `--set all`, `--set none` or `--set <job,job>` decides without asking. `--timezone <IANA name>` (e.g. `Europe/Rome`, or `utc`) sets the clock their times are on: `init` saves your zone on a new install, an existing install stays on UTC until you set it. Touches only `.fortytwo/schedules.json`; restart Fortytwo to apply. |
 
@@ -232,7 +232,9 @@ pointing at it) and a `codex login`.
 With this release, `fortytwo start` on Codex has nothing to run: the Telegram
 bridge and the scheduler do not declare Codex support yet (see
 [What differs on Codex](#what-differs-on-codex)). Memory and the persona work in
-a Codex session you open yourself in the project.
+a Codex session you open yourself in the project. So on Codex, `init` and
+`fortytwo runtime codex` end with "open Codex in this folder" instead of telling
+you to start Fortytwo.
 
 ### Choosing the runtime
 
@@ -244,8 +246,18 @@ fortytwo runtime claude           # switch back (or: fortytwo runtime codex)
 
 The choice is saved as `FORTYTWO_RUNTIME` in `.env`. A value set in the shell
 overrides `.env` for commands run there. Switch an existing install with
-`fortytwo runtime`: running `init` again asks every question again. Restart
-Fortytwo after a switch.
+`fortytwo runtime`: running `init` again asks every question again. Stop
+Fortytwo first: `fortytwo runtime` refuses to switch while `fortytwo start` is
+running.
+
+A safety gate you switched on stays on across a switch. When the gate is on for
+the runtime you leave and not for the new one, the switch turns it on for the
+new one (on Codex it also has Codex trust the exact hook) and prints `✓ safety
+gate carried over to Codex` (or `Claude Code`). If that fails (a gate older
+than 1.1.0, Codex unreachable or not trusting the hook), it prints `! the safety
+gate was on for …; it is OFF on …: <reason>. Run \`fortytwo gate on\`.` and
+exits 1. The old runtime's hook file is left as it is. `fortytwo init --runtime
+<x>` over an install saved with the other runtime does the same.
 
 `fortytwo runtime claude` saves the choice, writes `CLAUDE.md` again and installs
 the skills in `.claude/skills`, and moves the Oneiros checkpoint back if the switch to Codex had moved it aside. It leaves
@@ -285,8 +297,12 @@ skips a hook that is untrusted or has changed since it was trusted. So `init`,
 `fortytwo runtime codex` and `fortytwo gate on` ask Codex (through `codex
 app-server`; the file is never edited by hand) to trust this project and the
 exact gate hook. The entries live in your user config, `~/.codex/config.toml`
-(or `$CODEX_HOME/config.toml`). Before the first write, if that file exists, the
-installer copies it next to itself (`config.toml.fortytwo-backup-<time>`), once.
+(or `$CODEX_HOME/config.toml`). Before the first write of each run that writes
+to it, if that file exists, the installer copies it next to itself
+(`config.toml.fortytwo-backup-<time>`, with `-1`, `-2`… when that name is
+taken) and prints the backup's path. When the newest backup already holds the
+same bytes, no copy is made and that backup is reported instead. A backup is
+never overwritten.
 
 `fortytwo update` never grants project trust. It only re-trusts the gate hook of
 a project Codex already trusts, and otherwise says what to run.
@@ -303,7 +319,11 @@ run `fortytwo gate on` again.
 nothing checks Codex tool calls before they run`). On a gate that is switched
 on, it fails with "the gate is OFF" when Codex does not list the hook, does not
 trust it, lists it as changed or disabled, or when the hook command is stale
-(the project moved), and when `.codex/hooks.json` cannot be read.
+(the project moved), when `.codex/hooks.json` cannot be read, and when the
+installed `@justfortytwo/gate` is older than 1.1.0 (`run fortytwo update`). A
+gate switched on for one runtime only fails `doctor` on the other one (`the gate
+is OFF on Codex: it is switched on for Claude Code only`, and the reverse on
+Claude Code); `fortytwo gate on` fixes it.
 
 The shipped `capabilities.toml` has an `"apply_patch" = "internal"` line, the
 tier of Codex file edits. A manifest without it holds every Codex file edit for

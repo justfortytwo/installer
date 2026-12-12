@@ -6,7 +6,7 @@
 // after wiring the hook `fortytwo gate on` calls trustCodexProject, which
 // writes both trust entries through Codex's own API (`codex app-server`) and
 // then re-lists the hooks to prove they took. The installer never edits
-// ~/.codex/config.toml itself; it backs the file up once before the first write.
+// ~/.codex/config.toml itself; it backs the file up before the first write of each call that writes.
 //
 // Order matters: `hooks/list` shows a project's hooks only once the project is
 // trusted. Only the gate's own hook is ever trusted here, by exact identity:
