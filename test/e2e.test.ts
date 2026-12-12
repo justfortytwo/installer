@@ -95,6 +95,16 @@ describe('e2e: init -> doctor -> store/recall', () => {
     }
   });
 
+  it('saves the agent runtime in .env: claude by default, --runtime codex when asked, kept on a re-run', async () => {
+    delete process.env.FORTYTWO_RUNTIME;
+    expect(await runInit(['--yes', '--no-install'])).toBe(0);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=claude\n');
+    expect(await runInit(['--yes', '--no-install', '--runtime', 'codex'])).toBe(0);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+    expect(await runInit(['--yes', '--no-install'])).toBe(0);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+  });
+
   it('writes the chosen Ollama URL to .env AND .mcp.json and checks the model there', async () => {
     const ollama = await startFakeOllama({ models: ['qwen3-embedding:0.6b'] });
     const prev = process.env.OLLAMA_BASE_URL;

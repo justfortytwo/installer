@@ -31,6 +31,7 @@ import { runStop } from './commands/stop.js';
 import { runStatus } from './commands/status.js';
 import { runSchedules } from './commands/schedules.js';
 import { runGate } from './commands/gate.js';
+import { runRuntime } from './commands/runtime.js';
 import { readSelfVersion } from './engine.js';
 
 export type Verb =
@@ -47,7 +48,8 @@ export type Verb =
   | 'stop'
   | 'status'
   | 'schedules'
-  | 'gate';
+  | 'gate'
+  | 'runtime';
 
 const USAGE = `fortytwo — install + lifecycle CLI for fortytwo
 
@@ -68,6 +70,7 @@ Verbs:
               --timezone <IANA name> for the clock their times are on.
   gate        Show or change the optional safety gate: \`gate on\` holds outward and
               destructive actions for your approval, \`gate off\` removes it. Off by default.
+  runtime     Show or change the agent runtime (claude or codex).
   doctor      Health-check the engine: memory MCP contract, gate, db migrations,
               embedder model, and installed versions vs fortytwo.compat.
   update      Resolve latest-in-range, install, run doctor, report. Points to
@@ -92,7 +95,7 @@ the version of the CLI this project runs.
 export function resolveVerb(argv: string[], invokedAs: string): Verb | 'help' | 'version' | null {
   const first = argv[0];
   if (first === '--version' || first === '-v' || first === 'version') return 'version';
-  const verbs: Verb[] = ['init', 'start', 'stop', 'status', 'pair', 'doctor', 'update', 'rollback', 'enrich', 'onboard', 'forget', 'unbind', 'schedules', 'gate'];
+  const verbs: Verb[] = ['init', 'start', 'stop', 'status', 'pair', 'doctor', 'update', 'rollback', 'enrich', 'onboard', 'forget', 'unbind', 'schedules', 'gate', 'runtime'];
   if (first && (verbs as string[]).includes(first)) return first as Verb;
   if (!first || first === '--help' || first === '-h' || first === 'help') {
     // `create-fortytwo` with no verb implies init; otherwise show help.
@@ -121,6 +124,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     case 'status':   return runStatus(rest);
     case 'schedules': return runSchedules(rest);
     case 'gate':     return runGate(rest);
+    case 'runtime':  return runRuntime(rest);
     case 'help':
       process.stdout.write(USAGE);
       return 0;

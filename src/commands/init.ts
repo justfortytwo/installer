@@ -30,6 +30,7 @@ import {
 } from '../schedules.js';
 import { migrateChatSafely } from '../transcript-migration.js';
 import { installShim, npmGlobalBin, type ShimResult } from '../shim.js';
+import { AGENT_RUNTIME_ENV, parseAgentRuntime, resolveAgentRuntime, type AgentRuntime } from '../agent.js';
 
 // The embedder model the engine standardizes on (privacy: local-only embeddings).
 export const EMBED_MODEL = 'qwen3-embedding:0.6b';
@@ -408,11 +409,13 @@ interface InitFlags {
   ollamaBaseUrl?: string;
   /** Explicit `--schedules`, if given: `all`, `none`, or the built-in jobs to enable. */
   schedules?: string;
+  /** Explicit `--runtime`, unvalidated (runInit validates it before writing anything). */
+  runtime?: string;
   dbPath: string;
 }
 
 /** Parse argv into structured init flags. `--key value` maps to a field/secret. */
-function parseInitArgs(argv: string[]): InitFlags {
+export function parseInitArgs(argv: string[]): InitFlags {
   const flags: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   let yes = false;
@@ -420,6 +423,7 @@ function parseInitArgs(argv: string[]): InitFlags {
   let answersFile: string | undefined;
   let ollamaBaseUrl: string | undefined;
   let schedules: string | undefined;
+  let runtime: string | undefined;
   // Shell env, else the DB_PATH a previous init saved in .env (a re-run keeps a custom path).
   let dbPath = readProjectSetting('DB_PATH') ?? DEFAULT_DB_PATH;
   const SECRET_FLAGS: Record<string, string> = {
@@ -437,13 +441,14 @@ function parseInitArgs(argv: string[]): InitFlags {
     if (name === 'answers') answersFile = val;
     else if (name === 'ollama-base-url') ollamaBaseUrl = val.trim() || undefined;
     else if (name === 'schedules') schedules = val;
+    else if (name === 'runtime') runtime = val;
     else if (name === 'db-path') dbPath = val;
     else if (SECRET_FLAGS[name]) secrets[SECRET_FLAGS[name]] = val;
     else flags[name.replace(/-/g, '_')] = val; // --agent-name -> agent_name
   }
   if (process.env.TELEGRAM_BOT_TOKEN) secrets.TELEGRAM_BOT_TOKEN ??= process.env.TELEGRAM_BOT_TOKEN;
   if (process.env.ALLOWED_CHAT_IDS) secrets.ALLOWED_CHAT_IDS ??= process.env.ALLOWED_CHAT_IDS;
-  return { yes, noInstall, answersFile, flags, secrets, ollamaBaseUrl, schedules, dbPath };
+  return { yes, noInstall, answersFile, flags, secrets, ollamaBaseUrl, schedules, runtime, dbPath };
 }
 
 /**
@@ -650,6 +655,19 @@ export async function runInit(argv: string[]): Promise<number> {
   readMcpJson(root);
   const interactive = process.stdin.isTTY === true && !opts.yes;
 
+  // An unusable runtime (flag, env or saved .env) stops here, before anything is installed or written.
+  const runtimeSources = {
+    flag: opts.runtime,
+    env: process.env[AGENT_RUNTIME_ENV],
+    saved: readProjectSetting(AGENT_RUNTIME_ENV, root),
+  };
+  try {
+    for (const v of Object.values(runtimeSources)) parseAgentRuntime(v);
+  } catch (e) {
+    process.stderr.write(`init: ${(e as Error).message}\n`);
+    return 2;
+  }
+
   // Bootstrap: install any missing engine packages before we need them.
   await ensureEngine(root, { noInstall: opts.noInstall });
 
@@ -710,11 +728,13 @@ export async function runInit(argv: string[]): Promise<number> {
     saved: existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), 'OLLAMA_BASE_URL') : undefined,
   };
   let ollamaBaseUrl: string;
+  let agentRuntime: AgentRuntime;
   if (interactive) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
       const ask = (q: string) => rl.question(q);
       ollamaBaseUrl = await resolveOllamaBaseUrl({ ...urlSources, ask });
+      agentRuntime = await resolveAgentRuntime({ ...runtimeSources, ask });
       Object.assign(opts.secrets, await collectChannelSecrets(opts.secrets, ask));
       // Asked unless --schedules already decided. Enter keeps the saved choice.
       if (scheduleOptions && !scheduleChoices) scheduleChoices = await askSchedules(scheduleOptions.choices, ask);
@@ -723,6 +743,7 @@ export async function runInit(argv: string[]): Promise<number> {
     }
   } else {
     ollamaBaseUrl = await resolveOllamaBaseUrl(urlSources);
+    agentRuntime = await resolveAgentRuntime(runtimeSources);
   }
 
   // Seed runtime config alongside any provided secrets.
@@ -731,6 +752,7 @@ export async function runInit(argv: string[]): Promise<number> {
       OLLAMA_BASE_URL: ollamaBaseUrl, // same value as .mcp.json + the provision check/pull
       EMBED_MODEL,
       DB_PATH: opts.dbPath,
+      [AGENT_RUNTIME_ENV]: agentRuntime,
       ...opts.secrets,
     },
     root,
