@@ -193,14 +193,17 @@ export function readSettings(root: string): Settings {
   return readJsonObject(root, SETTINGS_FILE);
 }
 
-function readJsonObject(root: string, file: string): Settings {
+/** `parserDetail` false leaves out the parser's message, which quotes the file's text. */
+function readJsonObject(root: string, file: string, parserDetail = true): Settings {
   const path = join(root, file);
   if (!existsSync(path)) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (e) {
-    throw new Error(`${file} is not valid JSON (${(e as Error).message}); fix it and run this again`);
+    throw new Error(parserDetail
+      ? `${file} is not valid JSON (${(e as Error).message}); fix it and run this again`
+      : `${file} is not valid JSON; fix it and run this again`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${file} is not a JSON object; fix it and run this again`);
@@ -228,7 +231,7 @@ function refuseCodexSymlinks(root: string): void {
 /** The project's `.codex/hooks.json` ({} when absent); same never-replace-blind rule as settings.json. */
 export function readCodexHooks(root: string): Settings {
   refuseCodexSymlinks(root);
-  return readJsonObject(root, CODEX_HOOKS_FILE);
+  return readJsonObject(root, CODEX_HOOKS_FILE, false);
 }
 
 function writeCodexHooks(root: string, hooks: Settings): void {

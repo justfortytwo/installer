@@ -279,6 +279,15 @@ describe('the gate on Codex: files', () => {
   };
   const hooks = (root: string) => JSON.parse(readFileSync(join(root, CODEX_HOOKS_FILE), 'utf8'));
 
+  it('an unparseable .codex/hooks.json is reported without its content', () => {
+    const { root } = codex();
+    mkdirSync(join(root, '.codex'), { recursive: true });
+    writeFileSync(join(root, CODEX_HOOKS_FILE), '{ "env": s3cret }');
+    const error = gateState(root, 'codex').error;
+    expect(error).toBe('.codex/hooks.json is not valid JSON; fix it and run this again');
+    expect(() => enableGate(root, 'codex')).toThrow('.codex/hooks.json is not valid JSON; fix it and run this again');
+  });
+
   it('gateState on Codex carries the installed gate version', () => {
     expect(gateState(project(true, '1.0.9'), 'codex').version).toBe('1.0.9');
     expect(gateState(project(true, '1.0.9')).version).toBeUndefined();

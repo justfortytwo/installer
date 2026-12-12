@@ -38,10 +38,11 @@ function asText(v: unknown): string {
 }
 
 /**
- * Env keys are written in object order, so integer-like keys (`0`, `1`) come
- * first, as JavaScript orders them. Real env var names are never integers.
+ * TOML for the CODEX_MCP_SERVERS entries of an .mcp.json-shaped config
+ * (command, args, env table, default_tools_approval_mode = "approve"). Env keys
+ * are written in object order, so integer-like keys (`0`, `1`) come first, as
+ * JavaScript orders them. Real env var names are never integers.
  */
-/** TOML for the CODEX_MCP_SERVERS entries of an .mcp.json-shaped config (command, args, env table, default_tools_approval_mode = "approve"). */
 export function codexMcpBlock(mcp: { mcpServers: Record<string, unknown> }): string {
   const servers = mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {};
   const sections: string[] = [];
@@ -97,6 +98,19 @@ function parseKeyPath(s: string, from: number): { parts: string[]; end: number }
     if (s[i] !== '.') return { parts, end: i };
     i++;
   }
+}
+
+/**
+ * The key a TOML line defines (`a.b`, or `[a.b]` for a table header), never its
+ * value: error messages name it instead of the line, since a value can be a secret.
+ */
+function lineKey(text: string): string {
+  const t = text.trim();
+  const header = /^\[\[?/.exec(t)?.[0] ?? '';
+  const key = parseKeyPath(t, header.length);
+  if (!key) return 'no readable key';
+  const name = key.parts.join('.');
+  return header === '' ? name : `${header}${name}${header === '[[' ? ']]' : ']'}`;
 }
 
 /**
@@ -191,7 +205,7 @@ export function mergeCodexConfig(existing: string, block: string): string {
     table = res.table;
     if (res.conflict) {
       throw new Error(
-        `${CODEX_CONFIG_FILE} line ${no} (${text.trim()}) defines or replaces fortytwo-* MCP servers outside the managed block. Remove it (edit .mcp.json instead) and re-run; the file was left untouched.`,
+        `${CODEX_CONFIG_FILE} line ${no} (${lineKey(text)}) defines or replaces fortytwo-* MCP servers outside the managed block. Remove it (edit .mcp.json instead) and re-run; the file was left untouched.`,
       );
     }
   }
@@ -203,7 +217,7 @@ export function mergeCodexConfig(existing: string, block: string): string {
     if (text.trim() === '' || text.trim().startsWith('#')) continue;
     if (!text.trim().startsWith('[')) {
       throw new Error(
-        `${CODEX_CONFIG_FILE} line ${(last ?? 0) + i + 2} (${text.trim()}) follows the managed block without a table header, so it cannot be moved safely. Move it above the block or under a [table] header and re-run; the file was left untouched.`,
+        `${CODEX_CONFIG_FILE} line ${(last ?? 0) + i + 2} (${lineKey(text)}) follows the managed block without a table header, so it cannot be moved safely. Move it above the block or under a [table] header and re-run; the file was left untouched.`,
       );
     }
     break;

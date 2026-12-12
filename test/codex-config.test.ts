@@ -138,8 +138,29 @@ describe('mergeCodexConfig', () => {
     const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     const n = old.split('\n').length - 1;
     expect(() => mergeCodexConfig('a = 1\n\n' + old + '\n# note\n\nb = 2\n', block)).toThrow(
-      new RegExp(`line ${n + 6}\\b.*b = 2`, 's'),
+      new RegExp(`line ${n + 6} \\(b\\) follows`),
     );
+  });
+
+  it('names the line and the key in an error, never the value (it may be a secret)', () => {
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
+    const message = (owner: string): string => {
+      try { mergeCodexConfig(owner, block); } catch (e) { return (e as Error).message; }
+      throw new Error('expected a refusal');
+    };
+    const after = message(old + 'API_KEY = "s3cret"\n');
+    expect(after).toContain('(API_KEY) follows the managed block');
+    expect(after).not.toContain('s3cret');
+    for (const [owner, key] of [
+      ['mcp_servers.fortytwo-memory.command = "s3cret"\n', '(mcp_servers.fortytwo-memory.command)'],
+      ['mcp_servers = { fortytwo-memory = { command = "s3cret" } }\n', '(mcp_servers)'],
+      ['[mcp_servers]\n"fortytwo-memory" = { env = { KEY = "s3cret" } }\n', '(fortytwo-memory)'],
+      ['[ mcp_servers."fortytwo-memory" ] # s3cret\ncommand = "x"\n', '([mcp_servers.fortytwo-memory])'],
+    ] as const) {
+      const m = message(owner);
+      expect(m, owner).toContain(key);
+      expect(m, owner).not.toContain('s3cret');
+    }
   });
 
   it('still moves text after the block when it starts with a table header', () => {
