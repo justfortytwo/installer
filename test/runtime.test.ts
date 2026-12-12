@@ -226,6 +226,7 @@ describe('runtime ownership (status / stop / pair read it)', () => {
   it('status lines', () => {
     const now = Date.now();
     expect(statusLines({ runtime: null, schedulerHeartbeat: null, memoryConfigured: true, nowMs: now })).toEqual([
+      'Runtime    claude',
       'Fortytwo   not running (start it with `fortytwo start`)',
       'Telegram   not running',
       'Scheduler  not running',
@@ -234,8 +235,8 @@ describe('runtime ownership (status / stop / pair read it)', () => {
     const lines = statusLines({
       runtime: state(), schedulerHeartbeat: { pid: 2, ts: new Date(now - 4000).toISOString() }, memoryConfigured: false, nowMs: now,
     });
-    expect(lines[1]).toBe('Telegram   running');
-    expect(lines[2]).toBe('Scheduler  running (heartbeat 4s ago)');
+    expect(lines[2]).toBe('Telegram   running');
+    expect(lines[3]).toBe('Scheduler  running (heartbeat 4s ago)');
   });
 });
 

@@ -54,13 +54,13 @@ describe('readMcpExtensions', () => {
 
 describe('statusLines extension warnings', () => {
   it('adds no lines when consistent', () => {
-    expect(statusLines({ ...base, extensionProblems: [] })).toHaveLength(4);
+    expect(statusLines({ ...base, extensionProblems: [] })).toHaveLength(5);
   });
   it('appends a Warning line per problem', () => {
     const lines = statusLines({ ...base, extensionProblems: ['transcript is installed but not in FORTYTWO_MCP_EXTENSIONS'] });
-    expect(lines).toHaveLength(5);
-    expect(lines[4]).toMatch(/^Warning/);
-    expect(lines[4]).toMatch(/FORTYTWO_MCP_EXTENSIONS/);
+    expect(lines).toHaveLength(6);
+    expect(lines[5]).toMatch(/^Warning/);
+    expect(lines[5]).toMatch(/FORTYTWO_MCP_EXTENSIONS/);
   });
 });
 

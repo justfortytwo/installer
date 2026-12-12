@@ -16,8 +16,12 @@ import {
   HEARTBEAT_STALE_MS, type SchedulerToolsState,
 } from './doctor.js';
 import { readInstalledVersion, readSelfCompatRanges } from '../engine.js';
+import type { AgentRuntime } from '../agent.js';
+import { readRuntimeSafe } from '../agent-check.js';
 
 export interface StatusInput {
+  /** The install's agent runtime (default claude), or the invalid FORTYTWO_RUNTIME value found. */
+  agentRuntime?: AgentRuntime | { invalid: string };
   runtime: RuntimeState | null;
   schedulerHeartbeat: { pid: number; ts: string } | null;
   memoryConfigured: boolean;
@@ -32,6 +36,9 @@ export interface StatusInput {
 export function statusLines(i: StatusInput): string[] {
   const row = (label: string, value: string) => `${label.padEnd(11)}${value}`;
   const lines: string[] = [];
+  const rt = i.agentRuntime ?? 'claude';
+  const agentName = rt === 'codex' ? 'Codex' : 'Claude Code';
+  lines.push(row('Runtime', typeof rt === 'string' ? rt : `invalid ("${rt.invalid}")`));
   lines.push(row('Fortytwo', i.runtime ? `running (pid ${i.runtime.pid}, since ${i.runtime.startedAt})` : 'not running (start it with `fortytwo start`)'));
 
   const skippedTg = i.runtime?.skipped.find((s) => s.name === 'telegram');
@@ -45,10 +52,10 @@ export function statusLines(i: StatusInput): string[] {
     : hb ? `not running (last heartbeat ${hb.ts})`
     : 'not running'));
 
-  lines.push(row('Memory', i.memoryConfigured ? 'configured via MCP (Claude Code starts it on demand)' : 'not configured (run `fortytwo init`)'));
+  lines.push(row('Memory', i.memoryConfigured ? `configured via MCP (${agentName} starts it on demand)` : 'not configured (run `fortytwo init`)'));
   const st = i.schedulerTools;
   if (st) {
-    lines.push(row('Job tools', st.entry ? 'configured via MCP (Claude Code starts it on demand)'
+    lines.push(row('Job tools', st.entry ? `configured via MCP (${agentName} starts it on demand)`
       : st.shipsMcp ? 'not configured (run `fortytwo init` or `fortytwo update`)'
       : 'not available (the installed scheduler does not ship them)'));
   }
@@ -70,7 +77,9 @@ function memoryConfigured(root: string): boolean {
 export async function runStatus(_argv: string[]): Promise<number> {
   const root = process.cwd();
   const runtime = liveRuntime(root);
+  const reading = readRuntimeSafe(root);
   const lines = statusLines({
+    agentRuntime: 'runtime' in reading ? reading.runtime : reading,
     runtime,
     schedulerHeartbeat: defaultDoctorDeps().schedulerHeartbeat(),
     memoryConfigured: memoryConfigured(root),

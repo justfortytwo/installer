@@ -23,6 +23,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseEnvContent } from './init.js';
 import { gateOn } from '../gate.js';
+import { readRuntimeSafe, invalidRuntimeMessage } from '../agent-check.js';
 import { buildServiceEnv, liveRuntime, planServices, supervise } from '../runtime.js';
 
 /** Read by @justfortytwo/runner's `claudeArgsFromEnv` in the bridge and the scheduler. */
@@ -87,11 +88,21 @@ export async function runStart(argv: string[]): Promise<number> {
     process.stderr.write(`start: fortytwo is already running (pid ${running.pid}). Stop it with \`fortytwo stop\`.\n`);
     return 1;
   }
+  const reading = readRuntimeSafe(root);
+  if ('invalid' in reading) {
+    process.stderr.write(`start: ${invalidRuntimeMessage(reading.invalid)}\n`);
+    return 1;
+  }
+  const agent = reading.runtime;
   const envPath = join(root, '.env');
   const fileEnv = existsSync(envPath) ? parseEnvContent(readFileSync(envPath, 'utf8')) : {};
   const env = applyStartFlags(buildServiceEnv(process.env, fileEnv, root), flags, gateOn(root));
-  const { run, skipped } = planServices(root, env);
+  const { run, skipped } = planServices(root, env, undefined, agent);
   for (const s of skipped) process.stdout.write(`[fortytwo] ${s.name}: not started (${s.reason})\n`);
+  if (run.length === 0 && agent === 'codex') {
+    process.stderr.write('start: nothing to start on the codex runtime yet\n');
+    return 1;
+  }
   if (run.length === 0) {
     process.stderr.write(
       'start: no fortytwo service can run here. Run `fortytwo init` in this project first, ' +

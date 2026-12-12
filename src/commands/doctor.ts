@@ -17,11 +17,17 @@ import {
   loadGate, loadMemory, readInstalledVersion, readSelfCompatRanges, siblingHasBin,
   satisfiesRange, fetchOllamaModels, readMigrationState, type MigrationState,
 } from '../engine.js';
-import { gateState, MANIFEST_FILE, type GateState } from '../gate.js';
+import { gateState, expectedCodexGateHook, MANIFEST_FILE, type GateState } from '../gate.js';
+import { AGENT_RUNTIME_ENV, type AgentRuntime } from '../agent.js';
+import { readRuntimeSafe, invalidRuntimeMessage } from '../agent-check.js';
+import { probeCodex, type CodexProbe } from '../codex-probe.js';
+import { MANAGED_MARKER } from '../skills.js';
 import {
   EMBED_MODEL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_DB_PATH, readProjectSetting,
   SCHEDULER_MCP_BIN, SCHEDULER_MCP_SERVER, SCHEDULER_PACKAGE, isOwnSchedulerEntry,
 } from './init.js';
+
+export type { CodexProbe } from '../codex-probe.js';
 
 // The contract versions this CLI was authored against. A sibling advertising a
 // different MAJOR has broken the contract — doctor must flag it loudly.
@@ -65,6 +71,43 @@ export interface DoctorDeps {
   gate?: () => GateState;
   /** The scheduler's job-tools wiring; omitted = check skipped. */
   schedulerTools?: () => SchedulerToolsState | null;
+  /** The install's agent runtime; may throw on an invalid FORTYTWO_RUNTIME. Omitted = Claude, Codex checks skipped. */
+  agentRuntime?: () => AgentRuntime;
+  /** How Codex sees the project (read-only); only called on the Codex runtime. */
+  codex?: () => Promise<CodexProbe>;
+  /** Project files the Codex checks read; only called on the Codex runtime. */
+  codexProject?: () => CodexProject;
+}
+
+/** Project facts the Codex checks need besides what Codex itself reports. */
+export interface CodexProject {
+  /** AGENTS.md: present with the managed marker, present without it, or absent. */
+  bootFile: 'ok' | 'unmarked' | 'missing';
+  /** .mcp.json has a `fortytwo-scheduler` entry (Codex must then have it too). */
+  schedulerWired: boolean;
+  /** `.fortytwo/oneiros/checkpoint.json` exists: the scheduler would re-create the nightly job. */
+  oneirosCheckpoint: boolean;
+  /** The hook command `fortytwo gate on` writes now; null when the gate is not wired or not installed. */
+  gateCommand: string | null;
+}
+
+/** Read the project facts the Codex checks need. */
+export function readCodexProject(root: string = process.cwd()): CodexProject {
+  let bootFile: CodexProject['bootFile'] = 'missing';
+  try {
+    bootFile = readFileSync(join(root, 'AGENTS.md'), 'utf8').includes(MANAGED_MARKER) ? 'ok' : 'unmarked';
+  } catch { /* missing */ }
+  let schedulerWired = false;
+  try {
+    const cfg = JSON.parse(readFileSync(join(root, '.mcp.json'), 'utf8')) as { mcpServers?: Record<string, unknown> };
+    schedulerWired = !!cfg.mcpServers?.[SCHEDULER_MCP_SERVER];
+  } catch { /* no .mcp.json */ }
+  let gateCommand: string | null = null;
+  try { gateCommand = expectedCodexGateHook(root)?.command ?? null; } catch { /* gate state unreadable */ }
+  return {
+    bootFile, schedulerWired, gateCommand,
+    oneirosCheckpoint: existsSync(join(root, '.fortytwo', 'oneiros', 'checkpoint.json')),
+  };
 }
 
 /** What the project says about the scheduler's job tools (`fortytwo-scheduler-mcp`). */
@@ -243,6 +286,74 @@ async function checkSafetyGate(deps: DoctorDeps): Promise<CheckResult> {
   return { name, ok: true, required: false, detail: `on${state.allowlist ? '' : ' (no Bash allowlist: every Bash command is held)'}` };
 }
 
+const isPreToolUse = (e: string): boolean => e.toLowerCase().replace(/[_-]/g, '') === 'pretooluse';
+
+async function checkCodexSafetyGate(deps: DoctorDeps, probe: CodexProbe, project: CodexProject): Promise<CheckResult> {
+  // Required on Codex: Codex silently ignores a hook it does not trust, so a
+  // gate that is wired but not trusted means every tool call goes ungated.
+  const name = 'safety gate';
+  const state = deps.gate?.();
+  if (!state) return { name, ok: true, required: false, detail: 'not checked' };
+  if (state.error) return { name, ok: false, required: false, detail: `cannot tell: ${state.error}` };
+  if (state.hook === null) return { name, ok: true, required: false, detail: 'off (optional; turn on with `fortytwo gate on`)' };
+  if (probe.error) {
+    return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${probe.error}` };
+  }
+  const reasons: string[] = [];
+  if (state.stale) reasons.push('the hook in .codex/hooks.json is not the one `fortytwo gate on` writes now (moved project, old flag or duplicates)');
+  if (!state.installed) reasons.push('@justfortytwo/gate is not installed');
+  if (!state.manifest) reasons.push(`${MANIFEST_FILE} is missing`);
+  if (probe.hookErrors.length > 0) reasons.push(`Codex cannot read the project hooks (${probe.hookErrors.join('; ')})`);
+  if (probe.gateHooks.length === 0) reasons.push('Codex lists no gate hook from .codex/hooks.json');
+  else if (probe.gateHooks.length > 1) reasons.push(`Codex lists ${probe.gateHooks.length} gate hooks`);
+  else {
+    const h = probe.gateHooks[0]!;
+    if (project.gateCommand === null || h.command !== project.gateCommand) reasons.push('Codex lists a gate hook with a different command than `fortytwo gate on` writes');
+    if (!isPreToolUse(h.eventName)) reasons.push(`the gate hook is on ${h.eventName}, not PreToolUse`);
+    if (h.trustStatus !== 'trusted') reasons.push(`Codex does not trust the gate hook (${h.trustStatus})`);
+    if (!h.enabled) reasons.push('Codex lists the gate hook as disabled');
+  }
+  if (reasons.length > 0) {
+    return { name, ok: false, required: true, detail: `the gate is OFF: ${reasons.join('; ')}; run \`fortytwo gate on\`` };
+  }
+  if (!state.patchTier) {
+    return { name, ok: false, required: false, detail: 'on, but the manifest has no `"apply_patch"` line, so Codex file edits are not tiered (run `fortytwo gate on` to refresh the manifest)' };
+  }
+  return { name, ok: true, required: true, detail: `on and trusted by Codex${state.allowlist ? '' : ' (no Bash allowlist: every Bash command is held)'}` };
+}
+
+function checkCodexRows(probe: CodexProbe, project: CodexProject): CheckResult[] {
+  const why = probe.error ? ` (${probe.error})` : '';
+  const results: CheckResult[] = [];
+  results.push(probe.version !== null
+    ? { name: 'codex', ok: true, required: true, detail: probe.version }
+    : { name: 'codex', ok: false, required: true, detail: 'codex is not runnable: install Codex CLI or set CODEX_BIN' });
+  results.push(probe.loggedIn === true
+    ? { name: 'codex login', ok: true, required: true, detail: 'logged in' }
+    : { name: 'codex login', ok: false, required: true, detail: probe.loggedIn === null ? 'could not check the login: run `codex login`' : 'not logged in: run `codex login`' });
+  results.push(probe.projectTrusted === true
+    ? { name: 'codex project trust', ok: true, required: true, detail: 'project trusted' }
+    : { name: 'codex project trust', ok: false, required: true, detail: `${probe.projectTrusted === null ? `cannot tell${why}` : 'project not trusted by Codex, so it ignores .codex/'}: run \`fortytwo runtime codex\`` });
+  const need = ['fortytwo-memory', ...(project.schedulerWired ? [SCHEDULER_MCP_SERVER] : [])];
+  const missing = need.filter((n) => !probe.mcpServers.includes(n));
+  results.push(missing.length === 0
+    ? { name: 'codex mcp servers', ok: true, required: true, detail: need.join(', ') }
+    : { name: 'codex mcp servers', ok: false, required: true, detail: `Codex has no ${missing.join(', ')}${why}: run \`fortytwo runtime codex\`` });
+  results.push(project.bootFile === 'ok'
+    ? { name: 'boot file', ok: true, required: true, detail: 'AGENTS.md present' }
+    : { name: 'boot file', ok: false, required: true, detail: project.bootFile === 'missing' ? 'AGENTS.md is missing: run `fortytwo runtime codex`' : `AGENTS.md has no "${MANAGED_MARKER}" marker: run \`fortytwo runtime codex\`` });
+  return results;
+}
+
+function checkCodexTail(project: CodexProject): CheckResult[] {
+  return [
+    project.oneirosCheckpoint
+      ? { name: 'oneiros', ok: false, required: true, detail: 'still registered: run `fortytwo runtime codex` to switch it off (Codex cannot run it isolated)' }
+      : { name: 'oneiros', ok: false, required: false, detail: 'off on Codex (Codex cannot run it isolated)' },
+    { name: 'web search', ok: true, required: false, detail: 'disabled in fortytwo runs; a Codex session you open by hand can still search, and the gate does not see it' },
+  ];
+}
+
 async function checkMemoryContract(deps: DoctorDeps): Promise<CheckResult> {
   const name = 'memory-mcp contract';
   const mem = await deps.loadMemory();
@@ -323,6 +434,26 @@ async function checkSchedulerHeartbeat(deps: DoctorDeps): Promise<CheckResult> {
  * the post-install verify step. Aggregate ok = every required check passed.
  */
 export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: CheckResult[]; ok: boolean }> {
+  let runtime: AgentRuntime = 'claude';
+  let invalid: string | null = null;
+  if (deps.agentRuntime) {
+    try {
+      runtime = deps.agentRuntime();
+    } catch (e) {
+      invalid = /got "(.*)"$/.exec((e as Error).message)?.[1] ?? '';
+    }
+  }
+  const codex = runtime === 'codex' && deps.codex !== undefined;
+  let probe: CodexProbe | null = null;
+  if (codex) {
+    try {
+      probe = await deps.codex!();
+    } catch (e) {
+      probe = { version: null, loggedIn: null, projectTrusted: null, mcpServers: [], gateHooks: [], hookErrors: [], error: (e as Error).message };
+    }
+  }
+  const project: CodexProject = deps.codexProject?.() ?? { bootFile: 'missing', schedulerWired: false, oneirosCheckpoint: false, gateCommand: null };
+
   const results = await Promise.all([
     checkGate(deps),
     checkMemoryContract(deps),
@@ -332,8 +463,10 @@ export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: Chec
     checkSchedulerHeartbeat(deps),
     checkMcpExtensions(deps),
     checkSchedulerTools(deps),
-    checkSafetyGate(deps),
+    probe ? checkCodexSafetyGate(deps, probe, project) : checkSafetyGate(deps),
   ]);
+  if (probe) results.push(...checkCodexRows(probe, project), ...checkCodexTail(project));
+  if (invalid !== null) results.push({ name: 'runtime', ok: false, required: true, detail: invalidRuntimeMessage(invalid) });
   const ok = results.every((r) => r.ok || !r.required);
   return { results, ok };
 }
@@ -346,6 +479,9 @@ export function defaultDoctorDeps(): DoctorDeps {
   const embedModel = readProjectSetting('EMBED_MODEL') ?? EMBED_MODEL;
   // Must match heartbeatPath() in @justfortytwo/scheduler/src/heartbeat.ts.
   const hbPath = join(dirname(dbPath), 'scheduler.heartbeat');
+  const root = process.cwd();
+  const reading = readRuntimeSafe(root);
+  const codexRuntime = 'runtime' in reading && reading.runtime === 'codex';
   return {
     loadGate,
     loadMemory,
@@ -365,8 +501,14 @@ export function defaultDoctorDeps(): DoctorDeps {
     },
     now: () => new Date().toISOString(),
     mcpExtensions: () => readMcpExtensions(),
-    gate: () => gateState(process.cwd()),
+    gate: () => gateState(root, codexRuntime ? 'codex' : 'claude'),
     schedulerTools: () => readSchedulerTools(),
+    agentRuntime: () => {
+      if ('invalid' in reading) throw new Error(`${AGENT_RUNTIME_ENV} must be "claude" or "codex", got "${reading.invalid}"`);
+      return reading.runtime;
+    },
+    codex: () => probeCodex(root),
+    codexProject: () => readCodexProject(root),
   };
 }
 

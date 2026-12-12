@@ -21,6 +21,7 @@ import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync, rmSync 
 import { join, resolve } from 'node:path';
 import { findSiblingDir } from './engine.js';
 import { readProcessIdentity } from './process-identity.js';
+import type { AgentRuntime } from './agent.js';
 
 /** A long-running service `fortytwo start` can supervise. */
 export interface ServiceSpec {
@@ -58,11 +59,17 @@ export function buildServiceEnv(
   return env;
 }
 
-/** Which services to run: installed in the project AND configured; the rest are skipped with a reason. */
+/**
+ * Which services to run: installed in the project AND configured; the rest are
+ * skipped with a reason. On Codex a service must also say it supports it
+ * (`"fortytwo": { "runtimes": [..., "codex"] }` in its package.json); a missing
+ * or unparseable field means "claude only". On Claude the field is not read.
+ */
 export function planServices(
   root: string,
   env: NodeJS.ProcessEnv,
   specs: ServiceSpec[] = SERVICES,
+  runtime: AgentRuntime = 'claude',
 ): { run: PlannedService[]; skipped: SkippedService[] } {
   const run: PlannedService[] = [];
   const skipped: SkippedService[] = [];
@@ -70,10 +77,17 @@ export function planServices(
     const dir = findSiblingDir(spec.pkg, root);
     if (!dir) { skipped.push({ name: spec.name, reason: `${spec.pkg} not installed` }); continue; }
     let bin: unknown;
+    let runtimes: unknown;
     try {
-      bin = (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { bin?: unknown }).bin;
+      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { bin?: unknown; fortytwo?: { runtimes?: unknown } };
+      bin = pkg.bin;
+      runtimes = pkg.fortytwo?.runtimes;
     } catch {
       bin = undefined;
+    }
+    if (runtime === 'codex' && !(Array.isArray(runtimes) && runtimes.includes('codex'))) {
+      skipped.push({ name: spec.name, reason: `${spec.pkg} does not support the codex runtime yet (run \`fortytwo update\`)` });
+      continue;
     }
     const rel = typeof bin === 'string' ? bin : (bin as Record<string, unknown> | undefined)?.[spec.bin];
     if (typeof rel !== 'string' || !rel) {
