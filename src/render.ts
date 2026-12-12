@@ -13,10 +13,12 @@
 // `update`/`enrich` re-render. Strategy: MANAGED outputs are (re)written every
 // run; CAPTURED outputs are written only on first render (when absent).
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, lstatSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import type { Identity, Answers } from './state.js';
 import { findSiblingDir } from './engine.js';
+import type { AgentRuntime } from './agent.js';
+import { MANAGED_MARKER } from './skills.js';
 
 /** Maps each persona template to an output path + render mode. */
 export interface PersonaFile {
@@ -26,6 +28,8 @@ export interface PersonaFile {
   output: string;
   /** CAPTURED = write-once (user-owned after); MANAGED = re-render every run. */
   mode: 'captured' | 'managed';
+  /** Per-runtime output path override (relative to the project root). */
+  outputs?: Partial<Record<AgentRuntime, string>>;
 }
 
 /** One persona manifest field (drives `fortytwo init` prompts + answer resolution). */
@@ -62,11 +66,24 @@ export interface RenderOptions {
   files?: PersonaFile[];
   /** Directory the `template` paths are resolved against (hermetic/testable). */
   templatesDir?: string;
+  /** Agent runtime the persona is rendered for. Defaults to 'claude'. */
+  runtime?: AgentRuntime;
 }
 
 export interface RenderResult {
   written: string[];
   skipped: string[]; // captured outputs left untouched because they already exist
+  /** Codex boot file (AGENTS.md) left alone: the owner's own, or behind a symlink. Always [] on Claude. */
+  foreign: string[];
+}
+
+/** The boot file's name on Claude, and its Codex counterpart. */
+const CLAUDE_BOOT = 'CLAUDE.md';
+const CODEX_BOOT = 'AGENTS.md';
+
+/** True when `path` exists as a symlink itself (also a dangling one). */
+function isSymlink(path: string): boolean {
+  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
 }
 
 /** A `{{key}}` reference in a persona template (the key is group 1). */
@@ -158,27 +175,39 @@ export function renderPersona(identity: Identity, opts: RenderOptions = {}): Ren
   }
   const written: string[] = [];
   const skipped: string[] = [];
+  const foreign: string[] = [];
+  const runtime = opts.runtime ?? 'claude';
   for (const f of files) {
+    const isBoot = runtime === 'codex' && f.output === CLAUDE_BOOT;
+    const output = runtime === 'codex' ? (f.outputs?.codex ?? (isBoot ? CODEX_BOOT : f.output)) : f.output;
     // Defense-in-depth: even though the manifest ships in the trusted persona
     // package, never let an output/template path escape its root via `..`.
-    const outPath = resolve(root, f.output);
+    const outPath = resolve(root, output);
     if (outPath !== root && !outPath.startsWith(root + sep)) {
-      throw new Error(`renderPersona: output path escapes project root: ${f.output}`);
+      throw new Error(`renderPersona: output path escapes project root: ${output}`);
     }
     if (f.mode === 'captured' && existsSync(outPath)) {
-      skipped.push(f.output);
+      skipped.push(output);
+      continue;
+    }
+    // The owner may keep their own AGENTS.md: only a file we wrote (marker) is ours to rewrite.
+    if (isBoot && f.mode === 'managed' && (isSymlink(outPath) ||
+        (existsSync(outPath) && !readFileSync(outPath, 'utf8').includes(MANAGED_MARKER)))) {
+      foreign.push(output);
       continue;
     }
     const tplPath = resolve(tplRoot, f.template);
     if (!tplPath.startsWith(tplRoot + sep)) {
       throw new Error(`renderPersona: template path escapes templates dir: ${f.template}`);
     }
-    const rendered = renderTemplate(readFileSync(tplPath, 'utf8'), identity.answers);
+    let rendered = renderTemplate(readFileSync(tplPath, 'utf8'), identity.answers);
+    // An older persona's boot template has no marker; without it the next render would call our own file foreign.
+    if (isBoot && !rendered.includes(MANAGED_MARKER)) rendered += `\n<!-- ${MANAGED_MARKER} -->\n`;
     if (!opts.dryRun) {
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, rendered, 'utf8');
     }
-    written.push(f.output);
+    written.push(output);
   }
-  return { written, skipped };
+  return { written, skipped, foreign };
 }

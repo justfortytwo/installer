@@ -107,6 +107,58 @@ describe('reconcileSkills', () => {
   });
 });
 
+describe('reconcileSkills on Codex', () => {
+  const COUT = '.agents/skills/demo/SKILL.md';
+  const entry = (extra: object = {}) => [{ source: 'skills/demo/SKILL.md', output: OUT, ...extra }];
+
+  it('maps the .claude/skills prefix to .agents/skills', () => {
+    const root = tmp();
+    expect(reconcileSkills(root, persona(), 'codex')).toEqual({ written: [COUT], unchanged: [], foreign: [] });
+    expect(readFileSync(join(root, COUT), 'utf8')).toBe(SHIPPED);
+    expect(existsSync(join(root, '.claude'))).toBe(false);
+  });
+
+  it('outputs.codex wins over the prefix mapping', () => {
+    const root = tmp();
+    const r = reconcileSkills(root, persona(entry({ outputs: { codex: '.agents/skills/other/SKILL.md' } })), 'codex');
+    expect(r.written).toEqual(['.agents/skills/other/SKILL.md']);
+  });
+
+  it('refuses an output outside .agents/skills', () => {
+    for (const codex of ['AGENTS.md', '.claude/skills/demo/SKILL.md', '.agents/skills/../../x.md', '../x.md']) {
+      expect(() => reconcileSkills(tmp(), persona(entry({ outputs: { codex } })), 'codex'), codex)
+        .toThrow(/outside \.agents\/skills/);
+    }
+  });
+
+  it("keeps the owner's own skill file", () => {
+    const root = tmp();
+    mkdirSync(dirname(join(root, COUT)), { recursive: true });
+    writeFileSync(join(root, COUT), 'mine\n');
+    expect(reconcileSkills(root, persona(), 'codex').foreign).toEqual([COUT]);
+    expect(readFileSync(join(root, COUT), 'utf8')).toBe('mine\n');
+  });
+
+  it('leaves a symlinked .agents/skills alone', () => {
+    const root = tmp(); const elsewhere = tmp();
+    mkdirSync(join(root, '.agents'));
+    symlinkSync(elsewhere, join(root, '.agents', 'skills'), 'dir');
+    expect(reconcileSkills(root, persona(), 'codex')).toEqual({ written: [], unchanged: [], foreign: [COUT] });
+    expect(existsSync(join(elsewhere, 'demo'))).toBe(false);
+  });
+
+  it('does not touch .claude/skills files when installing for Codex', () => {
+    const root = tmp();
+    reconcileSkills(root, persona());
+    reconcileSkills(root, persona(), 'codex');
+    expect(readFileSync(join(root, OUT), 'utf8')).toBe(SHIPPED);
+  });
+
+  it('report names .agents/skills on Codex', () => {
+    expect(skillsReport({ written: [COUT], unchanged: [], foreign: [] }, 'codex')).toEqual(['✓ installed 1 skill file(s) in .agents/skills']);
+  });
+});
+
 describe('skillsReport', () => {
   it('says nothing when nothing changed', () => {
     expect(skillsReport({ written: [], unchanged: [OUT], foreign: [] })).toEqual([]);

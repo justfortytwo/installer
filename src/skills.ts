@@ -14,14 +14,24 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { findSiblingDir } from './engine.js';
+import type { AgentRuntime } from './agent.js';
 
 /** Present in every skill file fortytwo ships; marks a target as safe to rewrite. */
 export const MANAGED_MARKER = 'Managed by fortytwo';
 
-/** The only directory this module writes into, relative to the project root. */
-const SKILLS_OUTPUT_DIR = join('.claude', 'skills');
+/** The only directory this module writes into per runtime, relative to the project root. */
+const SKILLS_OUTPUT_DIRS: Record<AgentRuntime, string> = {
+  claude: join('.claude', 'skills'),
+  codex: join('.agents', 'skills'),
+};
 
-interface SkillEntry { source: string; output: string }
+interface SkillEntry { source: string; output: string; outputs?: Partial<Record<AgentRuntime, string>> }
+
+/** Where a skill lands for `runtime`: `outputs.codex`, else the `.claude/skills/` prefix swapped for `.agents/skills/`. */
+function skillOutput(entry: SkillEntry, runtime: AgentRuntime): string {
+  if (runtime === 'claude') return entry.output;
+  return entry.outputs?.codex ?? entry.output.replace(/^\.claude\/skills\//, '.agents/skills/');
+}
 
 export interface SkillsResult {
   /** Outputs created or rewritten (relative to the project root). */
@@ -37,7 +47,7 @@ export interface SkillsResult {
  * package. A persona that is not installed, or that predates skills (no
  * `skills` in its manifest), is a no-op.
  */
-export function reconcileSkills(root: string, personaPackageDir?: string): SkillsResult {
+export function reconcileSkills(root: string, personaPackageDir?: string, runtime: AgentRuntime = 'claude'): SkillsResult {
   const result: SkillsResult = { written: [], unchanged: [], foreign: [] };
   const projectRoot = resolve(root);
   const found = personaPackageDir ?? findSiblingDir('@justfortytwo/persona', projectRoot);
@@ -49,7 +59,8 @@ export function reconcileSkills(root: string, personaPackageDir?: string): Skill
   const manifestPath = join(pkgDir, 'manifest.json');
   if (!existsSync(manifestPath)) return result;
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { skills?: SkillEntry[] };
-  const outDir = join(projectRoot, SKILLS_OUTPUT_DIR);
+  const skillsDir = SKILLS_OUTPUT_DIRS[runtime];
+  const outDir = join(projectRoot, skillsDir);
 
   for (const entry of manifest.skills ?? []) {
     // Defense-in-depth, same as renderPersona: the manifest ships in the trusted
@@ -59,22 +70,23 @@ export function reconcileSkills(root: string, personaPackageDir?: string): Skill
     if (!srcPath.startsWith(pkgDir + sep)) {
       throw new Error(`reconcileSkills: source path escapes the persona package: ${entry.source}`);
     }
-    const outPath = resolve(projectRoot, entry.output);
+    const output = skillOutput(entry, runtime);
+    const outPath = resolve(projectRoot, output);
     if (!outPath.startsWith(outDir + sep)) {
-      throw new Error(`reconcileSkills: output path is outside ${SKILLS_OUTPUT_DIR}: ${entry.output}`);
+      throw new Error(`reconcileSkills: output path is outside ${skillsDir}: ${output}`);
     }
 
-    if (throughSymlink(projectRoot, outPath)) { result.foreign.push(entry.output); continue; }
+    if (throughSymlink(projectRoot, outPath)) { result.foreign.push(output); continue; }
 
     const shipped = readFileSync(srcPath, 'utf8');
     if (existsSync(outPath)) {
       const current = readFileSync(outPath, 'utf8');
-      if (current === shipped) { result.unchanged.push(entry.output); continue; }
-      if (!current.includes(MANAGED_MARKER)) { result.foreign.push(entry.output); continue; }
+      if (current === shipped) { result.unchanged.push(output); continue; }
+      if (!current.includes(MANAGED_MARKER)) { result.foreign.push(output); continue; }
     }
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, shipped, 'utf8');
-    result.written.push(entry.output);
+    result.written.push(output);
   }
   return result;
 }
@@ -99,9 +111,9 @@ function throughSymlink(root: string, target: string): boolean {
 }
 
 /** One report line per outcome that the owner should know about ([] when nothing changed). */
-export function skillsReport(r: SkillsResult): string[] {
+export function skillsReport(r: SkillsResult, runtime: AgentRuntime = 'claude'): string[] {
   const lines: string[] = [];
-  if (r.written.length > 0) lines.push(`✓ installed ${r.written.length} skill file(s) in .claude/skills`);
+  if (r.written.length > 0) lines.push(`✓ installed ${r.written.length} skill file(s) in ${runtime === 'codex' ? '.agents/skills' : '.claude/skills'}`);
   for (const f of r.foreign) lines.push(`! left ${f} alone (not written by Fortytwo, or behind a symlink); the built-in schedule will use what is there`);
   return lines;
 }

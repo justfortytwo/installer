@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,5 +153,88 @@ describe('state', () => {
     recordVersionSet(v1, dir);
     recordVersionSet(v1, dir); // identical re-record (e.g. re-running `update`)
     expect(readState(dir)!.previous).toBeNull(); // previous NOT overwritten with v1
+  });
+});
+
+describe('renderPersona — Codex runtime', () => {
+  const MARK = '<!-- Managed by fortytwo -->';
+  const tplWith = (boot: string): string => {
+    const t = mkdtempSync(join(tmpdir(), 'ft-tpl-'));
+    writeFileSync(join(t, 'CLAUDE.md.tmpl'), boot);
+    writeFileSync(join(t, 'OWNER.md.tmpl'), 'owner: {{owner_name}}');
+    return t;
+  };
+  const opts = (tpl: string, over: object = {}) => ({ root: dir, files, templatesDir: tpl, runtime: 'codex' as const, ...over });
+
+  it('writes AGENTS.md (not CLAUDE.md) with the marker, captured files unchanged', () => {
+    const r = renderPersona(identity(), opts(tplWith(`# {{agent_name}}\n${MARK}\n`)));
+    expect(r.written.sort()).toEqual(['AGENTS.md', 'context/OWNER.md']);
+    expect(r.foreign).toEqual([]);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe(`# Aria\n${MARK}\n`);
+    expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it('appends the marker when an older persona template lacks it', () => {
+    renderPersona(identity(), opts(tplWith('# {{agent_name}}')));
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe(`# Aria\n${MARK}\n`);
+  });
+
+  it('rewrites its own AGENTS.md on a second render', () => {
+    const tpl = tplWith(`# {{agent_name}}\n${MARK}\n`);
+    renderPersona(identity(), opts(tpl));
+    const r = renderPersona(identity({ agent_name: 'Nova' }), opts(tpl));
+    expect(r.written).toContain('AGENTS.md');
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('# Nova');
+  });
+
+  it("keeps the owner's AGENTS.md and reports it as foreign", () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'mine\n');
+    const r = renderPersona(identity(), opts(tplWith(`# x\n${MARK}\n`)));
+    expect(r.foreign).toEqual(['AGENTS.md']);
+    expect(r.written).not.toContain('AGENTS.md');
+    expect(r.skipped).not.toContain('AGENTS.md');
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('mine\n');
+  });
+
+  it('never writes through a dangling symlink at AGENTS.md', () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'ft-el-'));
+    symlinkSync(join(elsewhere, 'victim.md'), join(dir, 'AGENTS.md'));
+    const r = renderPersona(identity(), opts(tplWith(`# x\n${MARK}\n`)));
+    expect(r.foreign).toEqual(['AGENTS.md']);
+    expect(existsSync(join(elsewhere, 'victim.md'))).toBe(false);
+    rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  it('dryRun reports the same outcome without touching disk', () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'mine\n');
+    const r = renderPersona(identity(), opts(tplWith('# x'), { dryRun: true }));
+    expect(r.foreign).toEqual(['AGENTS.md']);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('mine\n');
+    expect(existsSync(join(dir, 'context/OWNER.md'))).toBe(false);
+  });
+
+  it('outputs.codex wins over the AGENTS.md fallback', () => {
+    const f: PersonaFile[] = [{ template: 'CLAUDE.md.tmpl', output: 'CLAUDE.md', mode: 'managed', outputs: { codex: 'docs/BOOT.md' } }];
+    const r = renderPersona(identity(), opts(tplWith('# {{agent_name}}'), { files: f }));
+    expect(r.written).toEqual(['docs/BOOT.md']);
+    expect(existsSync(join(dir, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('refuses an outputs.codex that escapes the project root', () => {
+    const f: PersonaFile[] = [{ template: 'CLAUDE.md.tmpl', output: 'CLAUDE.md', mode: 'managed', outputs: { codex: '../x.md' } }];
+    expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f }))).toThrow(/escapes project root/);
+  });
+
+  it('does not touch the Claude boot file, and the Claude render leaves AGENTS.md alone', () => {
+    writeFileSync(join(dir, 'CLAUDE.md'), 'claude mine');
+    renderPersona(identity(), opts(tplWith('# x')));
+    expect(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')).toBe('claude mine');
+    const r = renderPersona(identity(), { root: dir, files, templatesDir: tplWith('# {{agent_name}}') });
+    expect(r.foreign).toEqual([]);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('Managed by fortytwo');
+  });
+
+  it('Claude render reports an empty foreign list', () => {
+    expect(renderPersona(identity(), { root: dir, files, templatesDir: templatesDir() }).foreign).toEqual([]);
   });
 });
