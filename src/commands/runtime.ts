@@ -23,6 +23,7 @@ import { reconcileSkills, skillsReport } from '../skills.js';
 import { readIdentity } from '../state.js';
 import { applyRuntimeSurface } from '../surface.js';
 import { finishGateCarry, startGateCarry } from '../gate-carry.js';
+import { liveRuntime } from '../runtime.js';
 
 const USAGE = `fortytwo runtime [claude|codex]
 
@@ -40,6 +41,8 @@ export interface RuntimeDeps {
   shell: () => string | undefined;
   /** FORTYTWO_RUNTIME saved in the project's .env, unvalidated. */
   saved: () => string | undefined;
+  /** True while `fortytwo start` runs for this project (liveRuntime). */
+  running: () => boolean;
   save: (r: AgentRuntime) => void;
   /** `from` is the runtime saved before this command (undefined when it could not be read). */
   apply: (r: AgentRuntime, from: AgentRuntime | undefined) => Promise<{ lines: string[]; ok: boolean }>;
@@ -68,6 +71,12 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
     }
     deps.out(`Runtime: ${effective}${effective !== saved ? ` (from the shell; .env says ${saved})` : ''}\n`);
     return 0;
+  }
+
+  // The running services keep the old runtime until restarted: refuse before writing anything.
+  if (deps.running()) {
+    deps.err(`! Fortytwo is running: stop it first (\`fortytwo stop\`), then run \`fortytwo runtime ${arg}\`\n`);
+    return 1;
   }
 
   // "Changed" is measured against .env; a value that cannot be read counts as changed.
@@ -176,6 +185,7 @@ export async function runRuntime(argv: string[]): Promise<number> {
   const envPath = join(root, '.env');
   return performRuntime({
     shell: () => process.env[AGENT_RUNTIME_ENV],
+    running: () => liveRuntime(root) !== null,
     saved: () => (existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), AGENT_RUNTIME_ENV) : undefined),
     save: (r) => {
       const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';

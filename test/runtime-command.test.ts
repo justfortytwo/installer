@@ -3,11 +3,12 @@ import { describe, it, expect } from 'vitest';
 import { performRuntime, type RuntimeDeps } from '../src/commands/runtime.js';
 import type { AgentRuntime } from '../src/agent.js';
 
-function harness(o: { saved?: string; shell?: string; apply?: RuntimeDeps['apply'] } = {}) {
+function harness(o: { saved?: string; shell?: string; apply?: RuntimeDeps['apply']; running?: boolean } = {}) {
   const log = { out: '', err: '', saved: [] as AgentRuntime[], applied: [] as AgentRuntime[] };
   const deps: RuntimeDeps = {
     saved: () => o.saved,
     shell: () => o.shell,
+    running: () => o.running ?? false,
     save: (r) => { log.saved.push(r); },
     apply: o.apply ?? (async (r) => { log.applied.push(r); return { lines: [], ok: true }; }),
     out: (s) => { log.out += s; },
@@ -45,6 +46,20 @@ describe('performRuntime', () => {
       await performRuntime(deps, ['codex']);
     }
     expect(froms).toEqual(['claude', 'claude', undefined]);
+  });
+
+  it('refuses to switch while Fortytwo is running, before writing anything; showing still works', async () => {
+    for (const target of ['codex', 'claude']) {
+      const { deps, log } = harness({ saved: 'claude', running: true });
+      expect(await performRuntime(deps, [target])).toBe(1);
+      expect(log.err).toBe(`! Fortytwo is running: stop it first (\`fortytwo stop\`), then run \`fortytwo runtime ${target}\`\n`);
+      expect(log.out).toBe('');
+      expect(log.saved).toEqual([]);
+      expect(log.applied).toEqual([]);
+    }
+    const { deps, log } = harness({ saved: 'codex', running: true });
+    expect(await performRuntime(deps, [])).toBe(0);
+    expect(log.out).toBe('Runtime: codex\n');
   });
 
   it('same value: says so, still saves and applies, no restart note', async () => {
