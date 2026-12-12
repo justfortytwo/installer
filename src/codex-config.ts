@@ -13,6 +13,13 @@ export const BLOCK_START = '# >>> fortytwo managed block (regenerated; edit .mcp
 export const BLOCK_END = '# <<< fortytwo managed block <<<';
 
 const SERVER_PREFIX = 'fortytwo-';
+/**
+ * The only .mcp.json entries copied into the managed block: the ones the
+ * installer itself writes. Copied entries get their tools pre-approved, so a
+ * name pattern would be too wide. The owner-config conflict check stays on the
+ * `fortytwo-` prefix.
+ */
+export const CODEX_MCP_SERVERS: readonly string[] = ['fortytwo-memory', 'fortytwo-scheduler'];
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
 /** TOML basic string: JSON escaping, plus \u007f for DEL. */
@@ -34,11 +41,11 @@ function asText(v: unknown): string {
  * Env keys are written in object order, so integer-like keys (`0`, `1`) come
  * first, as JavaScript orders them. Real env var names are never integers.
  */
-/** TOML for the fortytwo-* entries of an .mcp.json-shaped config (command, args, env table, default_tools_approval_mode = "approve"). */
+/** TOML for the CODEX_MCP_SERVERS entries of an .mcp.json-shaped config (command, args, env table, default_tools_approval_mode = "approve"). */
 export function codexMcpBlock(mcp: { mcpServers: Record<string, unknown> }): string {
   const servers = mcp.mcpServers && typeof mcp.mcpServers === 'object' ? mcp.mcpServers : {};
   const sections: string[] = [];
-  for (const name of Object.keys(servers).filter((n) => n.startsWith(SERVER_PREFIX)).sort()) {
+  for (const name of Object.keys(servers).filter((n) => CODEX_MCP_SERVERS.includes(n)).sort()) {
     const entry = servers[name];
     if (!entry || typeof entry !== 'object') continue;
     const { command, args, env } = entry as { command?: unknown; args?: unknown; env?: unknown };

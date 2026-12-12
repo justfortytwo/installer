@@ -7,6 +7,7 @@ import {
   BLOCK_END,
   BLOCK_START,
   CODEX_CONFIG_FILE,
+  CODEX_MCP_SERVERS,
   codexMcpBlock,
   mergeCodexConfig,
   syncCodexConfig,
@@ -69,7 +70,7 @@ describe('codexMcpBlock', () => {
   it('escapes quotes, newlines and DEL, quotes non-bare env keys, stringifies values', () => {
     const b = codexMcpBlock({
       mcpServers: {
-        'fortytwo-x': { command: 'a"b', args: ['l1\nl2\x7f'], env: { 'WEIRD KEY': 'q"\n', N: 5, B: true } },
+        'fortytwo-memory': { command: 'a"b', args: ['l1\nl2\x7f'], env: { 'WEIRD KEY': 'q"\n', N: 5, B: true } },
       },
     });
     expect(b).toContain('command = "a\\"b"');
@@ -80,22 +81,32 @@ describe('codexMcpBlock', () => {
   });
 
   it('replaces lone surrogates with U+FFFD instead of an invalid escape', () => {
-    const b = codexMcpBlock({ mcpServers: { 'fortytwo-x': { command: 'a\ud800b', args: ['\udc00', 'ok\u{1F600}'] } } });
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-memory': { command: 'a\ud800b', args: ['\udc00', 'ok\u{1F600}'] } } });
     expect(b).toContain('command = "a�b"');
     expect(b).toContain('args = ["�", "ok\u{1F600}"]');
     expect(b).not.toMatch(/\\ud[89a-f]/i);
   });
 
   it('keeps env order, except that integer-like keys come first (JS object order)', () => {
-    const b = codexMcpBlock({ mcpServers: { 'fortytwo-x': { command: 'a', env: { Z: 'z', '1': 'one', A: 'a', '0': 'zero' } } } });
-    expect(b).toContain('[mcp_servers.fortytwo-x.env]\n0 = "zero"\n1 = "one"\nZ = "z"\nA = "a"');
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-memory': { command: 'a', env: { Z: 'z', '1': 'one', A: 'a', '0': 'zero' } } } });
+    expect(b).toContain('[mcp_servers.fortytwo-memory.env]\n0 = "zero"\n1 = "one"\nZ = "z"\nA = "a"');
   });
 
   it('omits the env table without env and skips servers without command', () => {
-    const b = codexMcpBlock({ mcpServers: { 'fortytwo-a': { command: 'a' }, 'fortytwo-b': { args: [] } } });
-    expect(b).toContain('[mcp_servers.fortytwo-a]');
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-memory': { command: 'a' }, 'fortytwo-scheduler': { args: [] } } });
+    expect(b).toContain('[mcp_servers.fortytwo-memory]');
     expect(b).not.toContain('.env]');
-    expect(b).not.toContain('fortytwo-b');
+    expect(b).not.toContain('fortytwo-scheduler');
+  });
+});
+
+describe('codexMcpBlock: which entries are copied', () => {
+  it('copies only the entries the installer writes, not every fortytwo-* name', () => {
+    expect(CODEX_MCP_SERVERS).toEqual(['fortytwo-memory', 'fortytwo-scheduler']);
+    const b = codexMcpBlock({ mcpServers: { 'fortytwo-memory': { command: 'm' }, 'fortytwo-extra': { command: 'x' }, 'fortytwo-': { command: 'y' } } });
+    expect(b).toContain('[mcp_servers.fortytwo-memory]');
+    expect(b).not.toContain('fortytwo-extra');
+    expect(b).not.toContain('[mcp_servers.fortytwo-]');
   });
 });
 
@@ -113,18 +124,18 @@ describe('mergeCodexConfig', () => {
   });
 
   it('replaces an existing trailing block in place', () => {
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     expect(mergeCodexConfig('model = "x"\n\n' + old, block)).toBe('model = "x"\n\n' + block);
   });
 
   it('moves the block to the end when owner text follows it', () => {
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     const out = mergeCodexConfig('a = 1\n\n' + old + '\n[u]\nb = 2\n\n[t]\nc = 3\n', block);
     expect(out).toBe('a = 1\n\n[u]\nb = 2\n\n[t]\nc = 3\n\n' + block);
   });
 
   it('throws on headerless owner keys after an existing block, naming the line', () => {
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     const n = old.split('\n').length - 1;
     expect(() => mergeCodexConfig('a = 1\n\n' + old + '\n# note\n\nb = 2\n', block)).toThrow(
       new RegExp(`line ${n + 6}\\b.*b = 2`, 's'),
@@ -132,7 +143,7 @@ describe('mergeCodexConfig', () => {
   });
 
   it('still moves text after the block when it starts with a table header', () => {
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     expect(mergeCodexConfig('a = 1\n\n' + old + '\n# note\n[t]\nb = 2\n', block)).toBe(
       'a = 1\n\n# note\n[t]\nb = 2\n\n' + block,
     );
@@ -150,7 +161,7 @@ describe('mergeCodexConfig', () => {
   it('is idempotent', () => {
     const once = mergeCodexConfig('model = "x"\n', block);
     expect(mergeCodexConfig(once, block)).toBe(once);
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     const moved = mergeCodexConfig('a = 1\n\n' + old + '\n[u]\nb = 2\n', block);
     expect(mergeCodexConfig(moved, block)).toBe(moved);
   });
@@ -183,7 +194,7 @@ describe('mergeCodexConfig', () => {
   });
 
   it('reports the original line number for text after an existing block', () => {
-    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-scheduler': { command: 'o' } } });
     const lines = old.split('\n').length - 1;
     expect(() => mergeCodexConfig(old + 'mcp_servers = {}\n', block)).toThrow(new RegExp(`line ${lines + 1}\\b`));
   });

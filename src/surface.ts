@@ -7,16 +7,22 @@
 // does not trust, so a failure here means no fortytwo tools and no gate).
 // On Claude this is a no-op. The function never throws: every failure becomes a
 // `!` line and `ok: false`, and the later steps still run (project trust does
-// not depend on the config block).
+// not depend on the config block). `update` runs it with writeProjectTrust off:
+// an unattended run must not re-grant trust the owner removed.
 
 import type { AgentRuntime } from './agent.js';
 import { syncCodexConfig, CODEX_CONFIG_FILE } from './codex-config.js';
 import { trustCodexProject, type TrustReport } from './codex-trust.js';
-import { enableGate, gateState, type GateChange } from './gate.js';
+import { enableGate, expectedCodexGateHook, gateState, type GateChange } from './gate.js';
+
+export interface SurfaceOptions {
+  /** Default true (always passed on explicitly, whatever trustCodexProject's own default is). False (used by `update`): never grant Codex project trust, only report that it is missing. */
+  writeProjectTrust?: boolean;
+}
 
 export interface SurfaceDeps {
   syncConfig(root: string): { changed: boolean };
-  trust(root: string): Promise<TrustReport>;
+  trust(root: string, opts?: SurfaceOptions): Promise<TrustReport>;
   /** True when the gate hook is wired for Codex. */
   gateWired(root: string): boolean;
   /** Rewrite the gate hook command (refreshes a stale one). */
@@ -26,11 +32,13 @@ export interface SurfaceDeps {
 export function defaultSurfaceDeps(): SurfaceDeps {
   return {
     syncConfig: syncCodexConfig,
-    trust: (root) => trustCodexProject(root),
+    trust: (root, opts) => trustCodexProject(root, expectedCodexGateHook(root), {}, opts),
     gateWired: (root) => gateState(root, 'codex').hook !== null,
     rewireGate: (root) => enableGate(root, 'codex'),
   };
 }
+
+const GATE_OFF = '! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.';
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -39,6 +47,7 @@ export async function applyRuntimeSurface(
   root: string,
   runtime: AgentRuntime,
   deps: SurfaceDeps = defaultSurfaceDeps(),
+  opts: SurfaceOptions = {},
 ): Promise<{ lines: string[]; ok: boolean }> {
   if (runtime !== 'codex') return { lines: [], ok: true };
   const lines: string[] = [];
@@ -67,10 +76,14 @@ export async function applyRuntimeSurface(
   }
 
   try {
-    const report = await deps.trust(root);
-    if (gateWired && report.hooksListed.length === 0) {
+    const report = await deps.trust(root, { writeProjectTrust: opts.writeProjectTrust ?? true });
+    if (!report.projectTrusted) {
       ok = false;
-      lines.push('! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.');
+      lines.push('! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.');
+      if (gateWired) lines.push(GATE_OFF);
+    } else if (gateWired && report.hooksListed.length === 0) {
+      ok = false;
+      lines.push(GATE_OFF);
     } else {
       const what = gateWired ? 'this project and the gate hook' : 'this project';
       const wrote = report.wroteProject || report.hooksTrusted.length > 0;
@@ -81,6 +94,7 @@ export async function applyRuntimeSurface(
   } catch (e) {
     ok = false;
     lines.push(`! Codex does not trust this project yet: ${message(e)}. Until it does, Codex loads no fortytwo tools and no gate. Install or log in to Codex, then run \`fortytwo runtime codex\`.`);
+    if (gateWired) lines.push(GATE_OFF);
   }
   return { lines, ok };
 }

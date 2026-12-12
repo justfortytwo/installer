@@ -77,4 +77,30 @@ describe('applyRuntimeSurface', () => {
     expect(r.lines).toContain('! could not refresh the gate hook: gate too old');
     expect(r.ok).toBe(false);
   });
+
+  it('a trust failure with the gate wired also says the gate is OFF', async () => {
+    const { deps } = harness({ gate: true, trust: async () => { throw new Error('codex not found'); } });
+    const r = await applyRuntimeSurface('/p', 'codex', deps);
+    expect(r.ok).toBe(false);
+    expect(r.lines.at(-2)).toContain('! Codex does not trust this project yet: codex not found.');
+    expect(r.lines.at(-1)).toBe('! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.');
+  });
+
+  it('passes writeProjectTrust to trust and reports a project that stays untrusted', async () => {
+    const seen: unknown[] = [];
+    const { deps } = harness({ gate: true, trust: async (_r, o) => { seen.push(o); return { ...REPORT, projectTrusted: false, wroteProject: false }; } });
+    const r = await applyRuntimeSurface('/p', 'codex', deps, { writeProjectTrust: false });
+    expect(seen).toEqual([{ writeProjectTrust: false }]);
+    expect(r.ok).toBe(false);
+    expect(r.lines.slice(-2)).toEqual([
+      '! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.',
+      '! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.',
+    ]);
+  });
+
+  it('an untrusted project without a gate gets only the project line', async () => {
+    const { deps } = harness({ trust: async () => ({ ...REPORT, projectTrusted: false, wroteProject: false }) });
+    const r = await applyRuntimeSurface('/p', 'codex', deps, { writeProjectTrust: false });
+    expect(r.lines.slice(1)).toEqual(['! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.']);
+  });
 });

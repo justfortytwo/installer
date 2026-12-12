@@ -10,12 +10,13 @@
 // that the packages work together, not just in isolation.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInit } from '../src/commands/init.js';
 import { runRuntime as runRuntimeCmd } from '../src/commands/runtime.js';
-import { reconcileRuntime } from '../src/commands/update.js';
+import { runGate } from '../src/commands/gate.js';
+import { reconcileProject } from '../src/commands/update.js';
 import { fakeCodexPids, makeFakeCodex } from './helpers/codex.js';
 import { runDoctorChecks, defaultDoctorDeps } from '../src/commands/doctor.js';
 import { loadSibling } from '../src/engine.js';
@@ -38,6 +39,7 @@ const REQUIRED_ANSWERS: Record<string, string> = {
 let dir: string;
 let cwd0: string;
 const setEnv: string[] = [];
+const savedEnv = new Map<string, string | undefined>();
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'ft-e2e-'));
@@ -45,9 +47,9 @@ beforeEach(() => {
   process.env.FORTYTWO_BIN_DIR = join(dir, 'user-bin'); // never touch the real user's PATH dirs
   setEnv.push('FORTYTWO_BIN_DIR');
   // Codex is never the real one: a missing binary and a private CODEX_HOME unless a test installs the fake.
+  for (const k of ['CODEX_BIN', 'CODEX_HOME', 'FAKE_CODEX_STATE', 'FAKE_CODEX_MODE', 'FAKE_CODEX_HOOKS_DISABLED']) savedEnv.set(k, process.env[k]);
   process.env.CODEX_BIN = join(dir, 'no-such-codex');
   process.env.CODEX_HOME = join(dir, 'codex-home');
-  setEnv.push('CODEX_BIN', 'CODEX_HOME');
   cwd0 = process.cwd();
   process.chdir(dir);
   for (const [k, v] of Object.entries(REQUIRED_ANSWERS)) {
@@ -59,6 +61,8 @@ beforeEach(() => {
 afterEach(() => {
   process.chdir(cwd0);
   for (const k of setEnv.splice(0)) delete process.env[k];
+  for (const [k, v] of savedEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  savedEnv.clear();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -344,7 +348,6 @@ describe('e2e: built-in schedules and shipped skills', () => {
   });
 });
 
-
 describe('e2e: codex runtime surface', () => {
   let aux: string; // fake codex + its state, outside the project
   const quiet = async (fn: () => Promise<number>): Promise<{ code: number; out: string }> => {
@@ -355,13 +358,16 @@ describe('e2e: codex runtime surface', () => {
       (process.stdout as unknown as { write: typeof o }).write = o;
     }
   };
+  const capture2 = () => {
+    const rec = { out: '', err: '', io: { out: (t: string) => { rec.out += t; }, err: (t: string) => { rec.err += t; } } };
+    return rec;
+  };
   const fakeState = () => JSON.parse(readFileSync(join(aux, 'state.json'), 'utf8')) as { projects?: Record<string, { trust_level?: string }> };
 
   beforeEach(() => {
     aux = realpathSync(mkdtempSync(join(tmpdir(), 'ft-codex-aux-')));
     process.env.CODEX_BIN = makeFakeCodex(aux);
     process.env.FAKE_CODEX_STATE = join(aux, 'state.json');
-    setEnv.push('FAKE_CODEX_STATE');
     delete process.env.FORTYTWO_RUNTIME;
   });
   afterEach(async () => {
@@ -414,8 +420,21 @@ describe('e2e: codex runtime surface', () => {
     expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(true);
   });
 
-  it('codex -> claude -> codex keeps both file sets', async () => {
+  it('codex -> claude -> codex keeps both file sets and leaves context/* untouched', async () => {
     await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    const contextFiles = (): Map<string, string> => {
+      const m = new Map<string, string>();
+      const walk = (d: string): void => {
+        for (const e of readdirSync(join(dir, d), { withFileTypes: true })) {
+          const rel = join(d, e.name);
+          if (e.isDirectory()) walk(rel); else m.set(rel, readFileSync(join(dir, rel), 'utf8'));
+        }
+      };
+      walk('context');
+      return m;
+    };
+    const contextBefore = contextFiles();
+    expect(contextBefore.size).toBeGreaterThan(0);
     const toClaude = await quiet(() => runRuntimeCmd(['claude']));
     expect(toClaude.code).toBe(0);
     expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(true);
@@ -426,19 +445,95 @@ describe('e2e: codex runtime surface', () => {
     expect(back.code).toBe(0);
     expect(back.out).toContain('✓ runtime set to codex');
     expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+    expect(contextFiles()).toEqual(contextBefore);
   });
 
-  it('runtime codex re-syncs the config block after .mcp.json changed, and skips Oneiros on update', async () => {
+  it('the update reconcile re-syncs the block, copies only the installer\'s servers and uses the update: prefix', async () => {
     await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
     const mcpPath = join(dir, '.mcp.json');
     const mcp = JSON.parse(readFileSync(mcpPath, 'utf8'));
     mcp.mcpServers['fortytwo-extra'] = { command: 'node', args: ['x.js'] };
     writeFileSync(mcpPath, JSON.stringify(mcp));
-    await reconcileRuntime(dir, 'codex');
+    rmSync(join(dir, '.codex/config.toml'));
+    const io = capture2();
+    expect(await reconcileProject(dir, io.io)).toBe(true);
     expect(existsSync(join(dir, '.fortytwo/oneiros/checkpoint.json'))).toBe(false);
-    const { code } = await quiet(() => runRuntimeCmd(['codex']));
-    expect(code).toBe(0);
-    expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toContain('[mcp_servers.fortytwo-extra]');
+    expect(io.out).toContain('update: ✓ wrote .codex/config.toml (fortytwo MCP servers)');
+    const toml = readFileSync(join(dir, '.codex/config.toml'), 'utf8');
+    expect(toml).toContain('[mcp_servers.fortytwo-memory]');
+    expect(toml).not.toContain('fortytwo-extra');
+  });
+
+  it('the update reconcile never grants Codex project trust', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    rmSync(join(aux, 'state.json'));
+    const io = capture2();
+    await reconcileProject(dir, io.io);
+    expect(io.out).toContain('update: ! Codex does not trust this project, so it ignores the Fortytwo config and hooks here. Run `fortytwo runtime codex`.');
+    expect(existsSync(join(aux, 'state.json'))).toBe(false);
+    const fix = await quiet(() => runRuntimeCmd(['codex']));
+    expect(fix.code).toBe(0);
+    expect(fakeState().projects?.[realpathSync(dir)]?.trust_level).toBe('trusted');
+  });
+
+  it('with the gate on: runtime codex trusts the hook, update rewrites and re-trusts a stale one, an untrusted hook says the gate is OFF', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    const on = await quiet(() => runGate(['on']));
+    expect(on.code).toBe(0);
+    const hooksPath = join(dir, '.codex/hooks.json');
+    const command = (): string => JSON.parse(readFileSync(hooksPath, 'utf8')).hooks.PreToolUse[0].hooks[0].command as string;
+    const trustedHashes = (): string => JSON.stringify((JSON.parse(readFileSync(join(aux, 'state.json'), 'utf8')) as { hooks?: unknown }).hooks);
+    const wired = command();
+
+    const again = await quiet(() => runRuntimeCmd(['codex']));
+    expect(again.code).toBe(0);
+    expect(again.out).toContain('✓ Codex already trusts this project and the gate hook');
+    expect(again.out).not.toContain('!');
+    const hashBefore = trustedHashes();
+
+    writeFileSync(hooksPath, readFileSync(hooksPath, 'utf8').replace("FORTYTWO_ROOT='", "FORTYTWO_ROOT='/moved"));
+    expect(command()).not.toBe(wired);
+    const io = capture2();
+    expect(await reconcileProject(dir, io.io)).toBe(true);
+    expect(command()).toBe(wired);
+    expect(io.out).toContain('update: ✓ Codex already trusts this project and the gate hook');
+    expect(trustedHashes()).toBe(hashBefore);
+
+    process.env.FAKE_CODEX_HOOKS_DISABLED = '1';
+    const off = await quiet(() => runRuntimeCmd(['codex']));
+    expect(off.code).toBe(1);
+    expect(off.out).toContain('! the gate hook is written but Codex does not trust it, so the gate is OFF. Run `fortytwo gate on`.');
+  });
+
+  it('runtime codex without .mcp.json says the Codex config was not written and exits 1', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    rmSync(join(dir, '.mcp.json'));
+    const { code, out } = await quiet(() => runRuntimeCmd(['codex']));
+    expect(code).toBe(1);
+    expect(out).toContain('! no .mcp.json: the Codex config was not written. Run `fortytwo init`.');
+    expect(existsSync(join(dir, '.codex/config.toml'))).toBe(false);
+  });
+
+  it('runtime codex leaves an owner AGENTS.md alone and exits 1', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    writeFileSync(join(dir, 'AGENTS.md'), '# mine\n');
+    const { code, out } = await quiet(() => runRuntimeCmd(['codex']));
+    expect(code).toBe(1);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('# mine\n');
+    expect(out).toContain('! left AGENTS.md alone (not written by Fortytwo)');
+  });
+
+  it('the update reconcile with an invalid FORTYTWO_RUNTIME skips the runtime steps and reports it', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    rmSync(join(dir, '.claude/skills'), { recursive: true, force: true });
+    rmSync(join(dir, '.fortytwo/oneiros'), { recursive: true, force: true });
+    writeFileSync(join(dir, '.env'), readFileSync(join(dir, '.env'), 'utf8').replace('FORTYTWO_RUNTIME=claude', 'FORTYTWO_RUNTIME=gpt'));
+    const io = capture2();
+    expect(await reconcileProject(dir, io.io)).toBe(false);
+    expect(io.err).toContain('update: ! FORTYTWO_RUNTIME in .env is not valid ("gpt"): run `fortytwo runtime claude` or `fortytwo runtime codex`');
+    expect(existsSync(join(dir, '.claude/skills'))).toBe(false);
+    expect(existsSync(join(dir, '.fortytwo/oneiros/checkpoint.json'))).toBe(false);
+    expect(existsSync(join(dir, '.codex'))).toBe(false);
   });
 
   it('runtime codex without a saved identity says so and exits 1', async () => {

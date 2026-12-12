@@ -364,3 +364,12 @@ describe('update preflight (.mcp.json must parse)', () => {
     expect(rec.err).toContain('.mcp.json is not valid JSON');
   });
 });
+
+describe('update with a reconcile that reports a problem', () => {
+  it('exits 1 after the doctor run when reconcile returns false', async () => {
+    const { deps, rec } = fakeUpdateDeps({ compatRanges: COMPAT, installed: { '@justfortytwo/memory': '0.1.1' }, published: { '@justfortytwo/memory': ['0.1.1', '0.1.2'] } });
+    deps.reconcile = async () => false;
+    expect(await performUpdate(deps, {})).toBe(1);
+    expect(rec.err).toContain('the runtime setting needs fixing');
+  });
+});

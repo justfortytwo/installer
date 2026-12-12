@@ -124,6 +124,9 @@ export async function applyRuntime(root: string, runtime: AgentRuntime): Promise
     const surface = await applyRuntimeSurface(root, runtime);
     lines.push(...surface.lines);
     if (!surface.ok) ok = false;
+  } else if (runtime === 'codex') {
+    lines.push('! no .mcp.json: the Codex config was not written. Run `fortytwo init`.');
+    ok = false;
   }
   return { lines, ok };
 }
