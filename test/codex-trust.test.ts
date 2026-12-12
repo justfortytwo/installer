@@ -160,7 +160,17 @@ describe('trustCodexProject', () => {
     writeFileSync(userHooks, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: GATE_CMD(root) }] }] } }));
     const userKey = `${userHooks}:pre_tool_use:0:0`;
     const err = await failure(trustCodexProject(root, ours(), deps({ FAKE_CODEX_USER_HOOKS: userHooks })));
-    expect(err?.message).toContain(userKey);
+    expect(err?.message).toMatch(/does not list the gate hook/);
+    expect(fakeState().hooks?.state?.[userKey]).toBeUndefined();
+  });
+
+  it('ignores gate-looking hooks from other layers: no trust, no failure', async () => {
+    hooksFile([GATE_CMD(root)]);
+    const userHooks = join(home, 'hooks.json');
+    writeFileSync(userHooks, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'node /x/gate-hook.js --runtime codex' }] }] } }));
+    const userKey = `${userHooks}:pre_tool_use:0:0`;
+    const report = await trustCodexProject(root, ours(), deps({ FAKE_CODEX_USER_HOOKS: userHooks }));
+    expect(report).toMatchObject({ hooksTrusted: [keyOf(0)], hooksListed: [keyOf(0)] });
     expect(fakeState().hooks?.state?.[userKey]).toBeUndefined();
   });
 

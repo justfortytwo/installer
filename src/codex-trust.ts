@@ -11,9 +11,11 @@
 // Order matters: `hooks/list` shows a project's hooks only once the project is
 // trusted. Only the gate's own hook is ever trusted here, by exact identity:
 // the command fortytwo wrote, on PreToolUse, from this project's
-// .codex/hooks.json. Any other hook that names the gate (a decoy in another
-// event, another command, another config layer) is never trusted and fails
-// the call, because trusting it would run something the owner did not ask for.
+// .codex/hooks.json. Any other hook in that file that names the gate (a decoy
+// in another event, another command) is never trusted and fails the call,
+// because trusting it would run something the owner did not ask for. Hooks
+// from other config layers (user, managed) are the owner's: never trusted
+// here, and not a failure either.
 
 import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -78,9 +80,10 @@ async function listGateHook(
   const { hooks, errors } = await listHooks(s, realRoot);
   if (errors.length > 0) throw new CodexTrustError(`Codex cannot read the project hooks (${errors.join('; ')})`, report);
   const hooksPath = realOrSelf(join(realRoot, CODEX_HOOKS_FILE));
-  const isOurs = (h: CodexHook): boolean =>
-    h.command === command && isPreToolUse(h.eventName) && realOrSelf(h.sourcePath) === hooksPath;
-  const decoys = hooks.filter((h) => !isOurs(h) && looksLikeGateHook(h));
+  const fromProject = (h: CodexHook): boolean => realOrSelf(h.sourcePath) === hooksPath;
+  const isOurs = (h: CodexHook): boolean => h.command === command && isPreToolUse(h.eventName) && fromProject(h);
+  // Look-alikes in other layers (user, managed) are the owner's: never trusted here, never a failure.
+  const decoys = hooks.filter((h) => fromProject(h) && !isOurs(h) && looksLikeGateHook(h));
   if (decoys.length > 0) {
     throw new CodexTrustError(
       `another hook in ${CODEX_HOOKS_FILE} looks like the gate but is not the one Fortytwo wrote (${decoys.map((h) => h.key).join(', ')}); remove it, it was not trusted`,
