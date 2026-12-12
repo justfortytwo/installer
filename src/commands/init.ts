@@ -25,6 +25,7 @@ import { loadMemory, loadSibling, readInstalledVersion, readSelfCompatRanges, re
 import { homedir } from 'node:os';
 import { reconcileOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
+import { applyRuntimeSurface } from '../surface.js';
 import {
   applySchedulesFlag, askSchedules, initialScheduleTimezone, loadScheduleOptions, schedulesReport, type ScheduleChoice,
 } from '../schedules.js';
@@ -747,11 +748,13 @@ export async function runInit(argv: string[]): Promise<number> {
   const ownerZone = initialScheduleTimezone(scheduleOptions, answers['owner_timezone']);
   if (ownerZone) scheduleOptions!.saveTimezone!(ownerZone);
 
-  const render = renderPersona(identity, { root });
-  const skills = reconcileSkills(root);
+  const render = renderPersona(identity, { root, runtime: agentRuntime });
+  const skills = reconcileSkills(root, undefined, agentRuntime);
   writeMcpJson(root, opts.dbPath, ollamaBaseUrl);
+  const surface = await applyRuntimeSurface(root, agentRuntime);
   const provisionNotes = await provision({ ollamaBaseUrl, embedModel: EMBED_MODEL, dbPath: opts.dbPath });
-  await reconcileOneiros(root, opts.dbPath);
+  // Oneiros runs as an isolated Claude job; Codex has no equivalent.
+  if (agentRuntime !== 'codex') await reconcileOneiros(root, opts.dbPath);
   const migration = await migrateChatSafely(root, opts.dbPath);
   const pins = recordInstalledSet(root);
   const shim = shimReport(installShim({
@@ -767,7 +770,12 @@ export async function runInit(argv: string[]): Promise<number> {
   out.write(`✓ wrote .fortytwo/identity.json (${Object.keys(answers).length} answers)\n`);
   out.write(`✓ wrote .env + .mcp.json (memory MCP wired)\n`);
   out.write(`✓ rendered persona: ${render.written.length} written, ${render.skipped.length} preserved\n`);
-  for (const line of skillsReport(skills)) out.write(`${line}\n`);
+  for (const foreignBoot of render.foreign) {
+    out.write(`! left ${foreignBoot} alone (not written by Fortytwo): Codex will not load the Fortytwo boot file. Move it aside and run \`fortytwo runtime codex\`.\n`);
+  }
+  for (const line of skillsReport(skills, agentRuntime)) out.write(`${line}\n`);
+  for (const line of surface.lines) out.write(`${line}\n`);
+  if (agentRuntime === 'codex') out.write('! Oneiros (nightly memory consolidation) is off on Codex: Codex cannot run it isolated.\n');
   if (scheduleChoices) out.write(`${schedulesReport(scheduleChoices)}\n`);
   if (ownerZone) out.write(`✓ built-in schedule times are in ${ownerZone} (change with \`fortytwo schedules --timezone <name>\`)\n`);
   else if (scheduleOptions?.unreadable) out.write(`! ${scheduleOptions.unreadable} — the scheduler will not start until it is fixed: run \`fortytwo schedules --set <all|none|job,job>\`\n`);

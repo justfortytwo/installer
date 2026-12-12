@@ -10,10 +10,13 @@
 // that the packages work together, not just in isolation.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInit } from '../src/commands/init.js';
+import { runRuntime as runRuntimeCmd } from '../src/commands/runtime.js';
+import { reconcileRuntime } from '../src/commands/update.js';
+import { fakeCodexPids, makeFakeCodex } from './helpers/codex.js';
 import { runDoctorChecks, defaultDoctorDeps } from '../src/commands/doctor.js';
 import { loadSibling } from '../src/engine.js';
 import { linkEngineInto } from './helpers/engine.js';
@@ -41,6 +44,10 @@ beforeEach(() => {
   linkEngineInto(dir); // the engine lives in the project, as after a real `init` install
   process.env.FORTYTWO_BIN_DIR = join(dir, 'user-bin'); // never touch the real user's PATH dirs
   setEnv.push('FORTYTWO_BIN_DIR');
+  // Codex is never the real one: a missing binary and a private CODEX_HOME unless a test installs the fake.
+  process.env.CODEX_BIN = join(dir, 'no-such-codex');
+  process.env.CODEX_HOME = join(dir, 'codex-home');
+  setEnv.push('CODEX_BIN', 'CODEX_HOME');
   cwd0 = process.cwd();
   process.chdir(dir);
   for (const [k, v] of Object.entries(REQUIRED_ANSWERS)) {
@@ -334,5 +341,109 @@ describe('e2e: built-in schedules and shipped skills', () => {
     const { out } = await quiet(() => runInit(['--yes']));
     expect(readFileSync(join(dir, SKILLS[1]!), 'utf8')).toContain('mine');
     expect(out).toContain(`left ${SKILLS[1]} alone`);
+  });
+});
+
+
+describe('e2e: codex runtime surface', () => {
+  let aux: string; // fake codex + its state, outside the project
+  const quiet = async (fn: () => Promise<number>): Promise<{ code: number; out: string }> => {
+    const o = process.stdout.write.bind(process.stdout);
+    let out = '';
+    (process.stdout as unknown as { write: (s: string) => boolean }).write = (s: string) => { out += s; return true; };
+    try { return { code: await fn(), out }; } finally {
+      (process.stdout as unknown as { write: typeof o }).write = o;
+    }
+  };
+  const fakeState = () => JSON.parse(readFileSync(join(aux, 'state.json'), 'utf8')) as { projects?: Record<string, { trust_level?: string }> };
+
+  beforeEach(() => {
+    aux = realpathSync(mkdtempSync(join(tmpdir(), 'ft-codex-aux-')));
+    process.env.CODEX_BIN = makeFakeCodex(aux);
+    process.env.FAKE_CODEX_STATE = join(aux, 'state.json');
+    setEnv.push('FAKE_CODEX_STATE');
+    delete process.env.FORTYTWO_RUNTIME;
+  });
+  afterEach(async () => {
+    const deadline = Date.now() + 3000;
+    while (fakeCodexPids(aux).length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    expect(fakeCodexPids(aux)).toEqual([]);
+    rmSync(aux, { recursive: true, force: true });
+  });
+
+  it('init --runtime codex writes the codex surface and no Oneiros job', async () => {
+    const { code, out } = await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    expect(code).toBe(0);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('Managed by fortytwo');
+    expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(false);
+    expect(existsSync(join(dir, '.agents/skills/daily-briefing/SKILL.md'))).toBe(true);
+    expect(existsSync(join(dir, '.claude/skills'))).toBe(false);
+    expect(existsSync(join(dir, '.mcp.json'))).toBe(true);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+    const toml = readFileSync(join(dir, '.codex/config.toml'), 'utf8');
+    expect(toml).toContain('[mcp_servers.fortytwo-memory]');
+    expect(fakeState().projects?.[realpathSync(dir)]?.trust_level).toBe('trusted');
+    expect(existsSync(join(dir, '.fortytwo/oneiros/checkpoint.json'))).toBe(false);
+    expect(out).toContain('✓ wrote .env + .mcp.json (memory MCP wired)');
+    expect(out).toContain('✓ wrote .codex/config.toml (fortytwo MCP servers)');
+    expect(out).toContain('✓ Codex trusts this project');
+    expect(out).toContain('! Oneiros (nightly memory consolidation) is off on Codex: Codex cannot run it isolated.');
+  });
+
+  it('init on Codex still exits 0 and prints the trust problem when codex is missing', async () => {
+    process.env.CODEX_BIN = join(aux, 'missing');
+    const { code, out } = await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    expect(code).toBe(0);
+    expect(out).toContain('! Codex does not trust this project yet:');
+    expect(existsSync(join(dir, '.codex/config.toml'))).toBe(true);
+  });
+
+  it('init keeps an owner AGENTS.md and says so', async () => {
+    writeFileSync(join(dir, 'AGENTS.md'), '# mine\n');
+    const { code, out } = await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    expect(code).toBe(0);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('# mine\n');
+    expect(out).toContain('! left AGENTS.md alone (not written by Fortytwo): Codex will not load the Fortytwo boot file. Move it aside and run `fortytwo runtime codex`.');
+  });
+
+  it('init on claude prints no codex lines and writes no .codex', async () => {
+    const { code, out } = await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'claude']));
+    expect(code).toBe(0);
+    expect(existsSync(join(dir, '.codex'))).toBe(false);
+    expect(out).not.toMatch(/Codex|Oneiros \(nightly/);
+    expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(true);
+  });
+
+  it('codex -> claude -> codex keeps both file sets', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    const toClaude = await quiet(() => runRuntimeCmd(['claude']));
+    expect(toClaude.code).toBe(0);
+    expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(true);
+    expect(existsSync(join(dir, '.claude/skills/daily-briefing/SKILL.md'))).toBe(true);
+    expect(existsSync(join(dir, 'AGENTS.md'))).toBe(true);
+    expect(existsSync(join(dir, '.codex/config.toml'))).toBe(true);
+    const back = await quiet(() => runRuntimeCmd(['codex']));
+    expect(back.code).toBe(0);
+    expect(back.out).toContain('✓ runtime set to codex');
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+  });
+
+  it('runtime codex re-syncs the config block after .mcp.json changed, and skips Oneiros on update', async () => {
+    await quiet(() => runInit(['--yes', '--no-install', '--runtime', 'codex']));
+    const mcpPath = join(dir, '.mcp.json');
+    const mcp = JSON.parse(readFileSync(mcpPath, 'utf8'));
+    mcp.mcpServers['fortytwo-extra'] = { command: 'node', args: ['x.js'] };
+    writeFileSync(mcpPath, JSON.stringify(mcp));
+    await reconcileRuntime(dir, 'codex');
+    expect(existsSync(join(dir, '.fortytwo/oneiros/checkpoint.json'))).toBe(false);
+    const { code } = await quiet(() => runRuntimeCmd(['codex']));
+    expect(code).toBe(0);
+    expect(readFileSync(join(dir, '.codex/config.toml'), 'utf8')).toContain('[mcp_servers.fortytwo-extra]');
+  });
+
+  it('runtime codex without a saved identity says so and exits 1', async () => {
+    const { code, out } = await quiet(() => runRuntimeCmd(['codex']));
+    expect(code).toBe(1);
+    expect(out).toContain('! no saved identity: run `fortytwo init` first');
   });
 });

@@ -5,7 +5,10 @@
 //   fortytwo runtime claude   the same for Claude Code
 //
 // `apply` is where a switch does its work (it also runs when the value is
-// unchanged, so it can repair). In this version it has nothing to do.
+// unchanged, so it can repair): it refreshes the boot file and the skills for
+// the chosen runtime from the saved identity, then writes the Codex config
+// surface (../surface.ts). Switching back to claude writes nothing Codex-specific
+// and leaves .codex/ and Codex's trust entries where they are.
 // The running assistant picks the change up after a restart.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,6 +16,10 @@ import { join } from 'node:path';
 import { AGENT_RUNTIME_ENV, parseAgentRuntime, type AgentRuntime } from '../agent.js';
 import { readEnvValue } from '../env.js';
 import { mergeEnvContent } from './init.js';
+import { loadPersonaManifest, renderPersona } from '../render.js';
+import { reconcileSkills, skillsReport } from '../skills.js';
+import { readIdentity } from '../state.js';
+import { applyRuntimeSurface } from '../surface.js';
 
 const USAGE = `fortytwo runtime [claude|codex]
 
@@ -79,6 +86,48 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
   return 0;
 }
 
+/**
+ * Bring the files that depend on the runtime in line with `runtime`: the boot
+ * file (CLAUDE.md or AGENTS.md) re-rendered from the saved identity, the shipped
+ * skills, and, once .mcp.json exists, the Codex config surface. Context files
+ * are not touched.
+ */
+export async function applyRuntime(root: string, runtime: AgentRuntime): Promise<{ lines: string[]; ok: boolean }> {
+  const lines: string[] = [];
+  let ok = true;
+  const identity = readIdentity(root);
+  if (!identity) {
+    lines.push('! no saved identity: run `fortytwo init` first');
+    ok = false;
+  } else {
+    try {
+      const manifest = loadPersonaManifest(undefined, root);
+      const boot = manifest.files.filter((f) => f.output === 'CLAUDE.md');
+      const render = renderPersona(identity, { root, runtime, files: boot, templatesDir: manifest.templatesDir });
+      for (const f of render.written) lines.push(`✓ wrote ${f}`);
+      for (const f of render.foreign) {
+        lines.push(`! left ${f} alone (not written by Fortytwo): Codex will not load the Fortytwo boot file. Move it aside and run \`fortytwo runtime codex\`.`);
+        ok = false;
+      }
+    } catch (e) {
+      lines.push(`! could not write the boot file: ${(e as Error).message}`);
+      ok = false;
+    }
+  }
+  try {
+    lines.push(...skillsReport(reconcileSkills(root, undefined, runtime), runtime));
+  } catch (e) {
+    lines.push(`! could not install skills: ${(e as Error).message}`);
+    ok = false;
+  }
+  if (existsSync(join(root, '.mcp.json'))) {
+    const surface = await applyRuntimeSurface(root, runtime);
+    lines.push(...surface.lines);
+    if (!surface.ok) ok = false;
+  }
+  return { lines, ok };
+}
+
 export async function runRuntime(argv: string[]): Promise<number> {
   const root = process.cwd();
   const envPath = join(root, '.env');
@@ -89,7 +138,7 @@ export async function runRuntime(argv: string[]): Promise<number> {
       const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
       writeFileSync(envPath, mergeEnvContent(existing, { [AGENT_RUNTIME_ENV]: r }), 'utf8');
     },
-    apply: async () => ({ lines: [], ok: true }),
+    apply: (r) => applyRuntime(root, r),
     out: (s) => { process.stdout.write(s); },
     err: (s) => { process.stderr.write(s); },
   }, argv);

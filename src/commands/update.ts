@@ -30,6 +30,8 @@ import { compareSemver, readInstalledVersion, readSelfCompatRanges, readSelfVers
 import { runDoctorChecks, defaultDoctorDeps, type CheckResult } from './doctor.js';
 import { reconcileOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
+import { readAgentRuntime, type AgentRuntime } from '../agent.js';
+import { applyRuntimeSurface } from '../surface.js';
 import { migrateChatSafely, type MigrationResult } from '../transcript-migration.js';
 import {
   readProjectSetting, readMcpJson, writeMcpJson, DEFAULT_DB_PATH, DEFAULT_OLLAMA_BASE_URL, CLI_PACKAGE, cliInstallSpec,
@@ -285,10 +287,10 @@ function currentOllamaBaseUrl(root: string): string {
  * entry is re-wired FIRST (with the transcript extension when installed), so
  * moving chat out of memory never leaves the agent without transcript search.
  */
-export async function reconcileRuntime(root: string): Promise<MigrationResult> {
+export async function reconcileRuntime(root: string, runtime: AgentRuntime = 'claude'): Promise<MigrationResult> {
   const dbPath = readProjectSetting('DB_PATH', root) ?? DEFAULT_DB_PATH;
   writeMcpJson(root, dbPath, currentOllamaBaseUrl(root));
-  await reconcileOneiros(root, dbPath);
+  if (runtime !== 'codex') await reconcileOneiros(root, dbPath);
   // A failed migration (malformed row, SQLITE_BUSY) is reported, never fatal:
   // memory stays intact and a later init/update retries it.
   return migrateChatSafely(root, dbPath);
@@ -341,8 +343,17 @@ export async function runUpdate(argv: string[]): Promise<number> {
     reconcile: async () => {
       // Skills the built-in schedules call ship in persona and are machine-owned,
       // so an update refreshes them. Owner context (context/*) is still never rendered.
-      for (const line of skillsReport(reconcileSkills(root))) process.stdout.write(`update: ${line}\n`);
-      const { moved, error } = await reconcileRuntime(root);
+      let runtime: AgentRuntime = 'claude';
+      try {
+        runtime = readAgentRuntime(root);
+      } catch (e) {
+        process.stderr.write(`update: ! ${(e as Error).message}; reconciling as claude\n`);
+      }
+      for (const line of skillsReport(reconcileSkills(root, undefined, runtime), runtime)) process.stdout.write(`update: ${line}\n`);
+      const { moved, error } = await reconcileRuntime(root, runtime);
+      // After .mcp.json is re-wired; a failing surface never aborts the update.
+      const surface = await applyRuntimeSurface(root, runtime);
+      for (const line of surface.lines) process.stdout.write(`update: ${line}\n`);
       if (moved > 0) process.stdout.write(`update: moved ${moved} chat row(s) from memory to the transcript\n`);
       if (error) process.stderr.write(`update: chat migration skipped: ${error} (memory left intact; fix the cause and re-run \`fortytwo update\`)\n`);
     },
