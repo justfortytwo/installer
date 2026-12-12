@@ -10,7 +10,8 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AGENT_RUNTIME_ENV, parseAgentRuntime, readAgentRuntime, type AgentRuntime } from '../agent.js';
+import { AGENT_RUNTIME_ENV, parseAgentRuntime, type AgentRuntime } from '../agent.js';
+import { readEnvValue } from '../env.js';
 import { mergeEnvContent } from './init.js';
 
 const USAGE = `fortytwo runtime [claude|codex]
@@ -25,7 +26,10 @@ Saved as ${AGENT_RUNTIME_ENV} in .env. Restart Fortytwo after changing it.
 `;
 
 export interface RuntimeDeps {
-  current: () => AgentRuntime;
+  /** FORTYTWO_RUNTIME as set in the shell, unvalidated. It overrides .env for commands run there. */
+  shell: () => string | undefined;
+  /** FORTYTWO_RUNTIME saved in the project's .env, unvalidated. */
+  saved: () => string | undefined;
   save: (r: AgentRuntime) => void;
   apply: (r: AgentRuntime) => Promise<{ lines: string[]; ok: boolean }>;
   out: (s: string) => void;
@@ -39,13 +43,25 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
     deps.err(`runtime: expected \`claude\` or \`codex\`, got \`${argv.join(' ')}\`.\n\n${USAGE}`);
     return 2;
   }
+  const shell = deps.shell()?.trim() || undefined;
+
   if (arg === undefined) {
-    deps.out(`Runtime: ${deps.current()}\n`);
+    let effective: AgentRuntime;
+    let saved: AgentRuntime;
+    try {
+      effective = parseAgentRuntime(shell ?? deps.saved());
+      saved = shell ? parseAgentRuntime(deps.saved()) : effective;
+    } catch (e) {
+      deps.err(`runtime: ${(e as Error).message}\n`);
+      return 2;
+    }
+    deps.out(`Runtime: ${effective}${effective !== saved ? ` (from the shell; .env says ${saved})` : ''}\n`);
     return 0;
   }
 
-  const before = deps.current();
-  const changed = before !== arg;
+  // "Changed" is measured against .env; a value that cannot be read counts as changed.
+  let before: AgentRuntime | undefined;
+  try { before = parseAgentRuntime(deps.saved()); } catch { before = undefined; }
   try {
     deps.save(arg);
   } catch (e) {
@@ -55,19 +71,23 @@ export async function performRuntime(deps: RuntimeDeps, argv: string[]): Promise
   const result = await deps.apply(arg);
   for (const line of result.lines) deps.out(`${line}\n`);
   if (!result.ok) return 1;
-  deps.out(changed ? `✓ runtime set to ${arg}\n` : `Runtime is already ${arg}.\n`);
-  if (changed) deps.out('Restart Fortytwo to apply.\n');
+  deps.out(before !== arg ? `✓ runtime set to ${arg}\n` : `Runtime is already ${arg}.\n`);
+  if (before !== arg) deps.out('Restart Fortytwo to apply.\n');
+  if (shell && shell !== arg) {
+    deps.out(`! ${AGENT_RUNTIME_ENV}=${shell} is set in this shell and overrides .env; unset it or commands run here keep using ${shell}.\n`);
+  }
   return 0;
 }
 
 export async function runRuntime(argv: string[]): Promise<number> {
   const root = process.cwd();
+  const envPath = join(root, '.env');
   return performRuntime({
-    current: () => readAgentRuntime(root),
+    shell: () => process.env[AGENT_RUNTIME_ENV],
+    saved: () => (existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), AGENT_RUNTIME_ENV) : undefined),
     save: (r) => {
-      const path = join(root, '.env');
-      const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
-      writeFileSync(path, mergeEnvContent(existing, { [AGENT_RUNTIME_ENV]: parseAgentRuntime(r) }), 'utf8');
+      const existing = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
+      writeFileSync(envPath, mergeEnvContent(existing, { [AGENT_RUNTIME_ENV]: r }), 'utf8');
     },
     apply: async () => ({ lines: [], ok: true }),
     out: (s) => { process.stdout.write(s); },

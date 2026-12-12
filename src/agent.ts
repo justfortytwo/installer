@@ -5,7 +5,7 @@
 // validates and asks for the choice; what the choice changes lives elsewhere.
 // (Not to be confused with runtime.ts, the service supervisor behind `start`.)
 
-import { readProjectSetting } from './commands/init.js';
+import { readProjectSetting } from './env.js';
 
 export type AgentRuntime = 'claude' | 'codex';
 export const AGENT_RUNTIME_ENV = 'FORTYTWO_RUNTIME';

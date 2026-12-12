@@ -105,6 +105,14 @@ describe('e2e: init -> doctor -> store/recall', () => {
     expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
   });
 
+  it('a valid --runtime repairs an invalid FORTYTWO_RUNTIME saved in .env', async () => {
+    delete process.env.FORTYTWO_RUNTIME;
+    writeFileSync(join(dir, '.env'), 'FORTYTWO_RUNTIME=gpt\n');
+    expect(await runInit(['--yes', '--no-install', '--runtime', 'codex'])).toBe(0);
+    expect(readFileSync(join(dir, '.env'), 'utf8')).toContain('FORTYTWO_RUNTIME=codex\n');
+    expect(readFileSync(join(dir, '.env'), 'utf8')).not.toContain('gpt');
+  });
+
   it('writes the chosen Ollama URL to .env AND .mcp.json and checks the model there', async () => {
     const ollama = await startFakeOllama({ models: ['qwen3-embedding:0.6b'] });
     const prev = process.env.OLLAMA_BASE_URL;

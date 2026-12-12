@@ -136,4 +136,49 @@ describe('init --runtime', () => {
     expect(result).toBe(2);
     expect(readFileSync(join(dir, '.env'), 'utf8')).toBe('FORTYTWO_RUNTIME=gpt\n');
   });
+
+  it('exits 2 on a blank --runtime (value missing or empty), leaving .env alone', async () => {
+    process.chdir(dir);
+    writeFileSync(join(dir, '.env'), 'FORTYTWO_RUNTIME=codex\n');
+    for (const argv of [['--runtime', ''], ['--runtime'], ['--runtime', '  ']]) {
+      const { result, stderr } = await quiet(() => runInit(['--yes', '--no-install', ...argv]));
+      expect(result).toBe(2);
+      expect(stderr).toContain('init: --runtime needs a value: claude or codex');
+      expect(readFileSync(join(dir, '.env'), 'utf8')).toBe('FORTYTWO_RUNTIME=codex\n');
+      expect(existsSync(join(dir, '.fortytwo'))).toBe(false);
+    }
+  });
+
+  it('an invalid --runtime fails before the engine install starts (nothing installed, no network)', async () => {
+    process.chdir(dir);
+    const prevReg = process.env.npm_config_registry;
+    process.env.npm_config_registry = 'http://127.0.0.1:9';
+    try {
+      const t0 = Date.now();
+      const { result } = await quiet(() => runInit(['--yes', '--runtime', 'x']));
+      expect(result).toBe(2);
+      expect(Date.now() - t0).toBeLessThan(2000);
+      expect(existsSync(join(dir, 'node_modules'))).toBe(false);
+      expect(existsSync(join(dir, 'package.json'))).toBe(false);
+    } finally {
+      if (prevReg === undefined) delete process.env.npm_config_registry; else process.env.npm_config_registry = prevReg;
+    }
+  });
+
+  it('ignores an invalid saved .env value when it would not be used (valid flag or shell env)', async () => {
+    process.chdir(dir);
+    writeFileSync(join(dir, '.env'), 'FORTYTWO_RUNTIME=gpt\n');
+    // Validation passes, so init goes on and stops later (no engine in this sandbox), not on the runtime.
+    await expect(runInit(['--yes', '--no-install', '--runtime', 'codex'])).rejects.toThrow(/engine packages are not installed/);
+    process.env.FORTYTWO_RUNTIME = 'claude';
+    await expect(runInit(['--yes', '--no-install'])).rejects.toThrow(/engine packages are not installed/);
+  });
+
+  it('an invalid saved .env value with no flag and no shell env is an exit-2 error', async () => {
+    process.chdir(dir);
+    writeFileSync(join(dir, '.env'), 'FORTYTWO_RUNTIME=gpt\n');
+    const { result, stderr } = await quiet(() => runInit(['--yes', '--no-install']));
+    expect(result).toBe(2);
+    expect(stderr).toContain('got "gpt"');
+  });
 });

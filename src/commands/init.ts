@@ -30,10 +30,14 @@ import {
 } from '../schedules.js';
 import { migrateChatSafely } from '../transcript-migration.js';
 import { installShim, npmGlobalBin, type ShimResult } from '../shim.js';
+import { readEnvValue, readProjectSetting } from '../env.js';
 import { AGENT_RUNTIME_ENV, parseAgentRuntime, resolveAgentRuntime, type AgentRuntime } from '../agent.js';
 
 // The embedder model the engine standardizes on (privacy: local-only embeddings).
 export const EMBED_MODEL = 'qwen3-embedding:0.6b';
+// Moved to ../env.js; re-exported so existing imports keep working.
+export { readEnvValue, parseEnvContent, readProjectSetting } from '../env.js';
+
 export const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
 export const DEFAULT_DB_PATH = 'db/fortytwo.db';
 
@@ -542,34 +546,6 @@ const isHttpUrl = (v: string): boolean => {
   }
 };
 
-/** The value of `key` in .env content (last assignment wins; surrounding quotes stripped), or undefined. */
-export function readEnvValue(content: string, key: string): string | undefined {
-  return parseEnvContent(content)[key] || undefined;
-}
-
-/** All `KEY=value` assignments in .env content (last wins; surrounding quotes stripped; other lines ignored). */
-export function parseEnvContent(content: string): Record<string, string> {
-  const vars: Record<string, string> = {};
-  for (const line of content.split(/\r?\n/)) {
-    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-    if (m) vars[m[1]!] = m[2]!.trim().replace(/^(['"])(.*)\1$/, '$2');
-  }
-  return vars;
-}
-
-/**
- * A runtime setting for a command run inside the project: the shell env wins,
- * else the value `init` saved in `<root>/.env`. The CLI never loads .env into
- * process.env, so without this fallback doctor/forget silently used defaults
- * (e.g. localhost Ollama) whenever the variable was not exported.
- */
-export function readProjectSetting(key: string, root: string = process.cwd()): string | undefined {
-  const fromShell = process.env[key]?.trim();
-  if (fromShell) return fromShell;
-  const envPath = join(root, '.env');
-  return existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), key) : undefined;
-}
-
 /**
  * Choose the Ollama endpoint for this init. Precedence:
  *   1. an explicit `--ollama-base-url` — used as-is, never re-asked;
@@ -655,14 +631,20 @@ export async function runInit(argv: string[]): Promise<number> {
   readMcpJson(root);
   const interactive = process.stdin.isTTY === true && !opts.yes;
 
-  // An unusable runtime (flag, env or saved .env) stops here, before anything is installed or written.
+  // An unusable runtime stops here, before anything is installed or written. Only the value
+  // that would be used is checked: flag, else shell env, else the saved .env value.
+  const envPath = join(root, '.env');
   const runtimeSources = {
     flag: opts.runtime,
     env: process.env[AGENT_RUNTIME_ENV],
-    saved: readProjectSetting(AGENT_RUNTIME_ENV, root),
+    saved: existsSync(envPath) ? readEnvValue(readFileSync(envPath, 'utf8'), AGENT_RUNTIME_ENV) : undefined,
   };
+  if (runtimeSources.flag !== undefined && !runtimeSources.flag.trim()) {
+    process.stderr.write('init: --runtime needs a value: claude or codex\n');
+    return 2;
+  }
   try {
-    for (const v of Object.values(runtimeSources)) parseAgentRuntime(v);
+    parseAgentRuntime(runtimeSources.flag ?? (runtimeSources.env?.trim() ? runtimeSources.env : runtimeSources.saved));
   } catch (e) {
     process.stderr.write(`init: ${(e as Error).message}\n`);
     return 2;
@@ -721,7 +703,6 @@ export async function runInit(argv: string[]): Promise<number> {
   // Interactively ask for the Ollama endpoint (Enter keeps the default) and offer
   // the optional Telegram secrets not already provided, so neither needs a second
   // manual .env edit. Non-TTY/--yes runs are unaffected (flags/env/defaults).
-  const envPath = join(root, '.env');
   const urlSources = {
     flag: opts.ollamaBaseUrl,
     env: process.env.OLLAMA_BASE_URL,
