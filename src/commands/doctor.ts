@@ -497,10 +497,14 @@ export async function runDoctorChecks(deps: DoctorDeps): Promise<{ results: Chec
 
 /** Wire the real engine siblings, Ollama, and memory DB into the checks. */
 export function defaultDoctorDeps(): DoctorDeps {
-  // Shell env first, else what init saved in the project's .env.
-  const ollamaBaseUrl = readProjectSetting('OLLAMA_BASE_URL') ?? DEFAULT_OLLAMA_BASE_URL;
-  const dbPath = readProjectSetting('DB_PATH') ?? DEFAULT_DB_PATH;
-  const embedModel = readProjectSetting('EMBED_MODEL') ?? EMBED_MODEL;
+  // Shell env first, else what init saved in the project's .env. An unreadable
+  // .env falls back to the defaults here; the `runtime` check reports it.
+  const setting = (key: string): string | undefined => {
+    try { return readProjectSetting(key); } catch { return undefined; }
+  };
+  const ollamaBaseUrl = setting('OLLAMA_BASE_URL') ?? DEFAULT_OLLAMA_BASE_URL;
+  const dbPath = setting('DB_PATH') ?? DEFAULT_DB_PATH;
+  const embedModel = setting('EMBED_MODEL') ?? EMBED_MODEL;
   // Must match heartbeatPath() in @justfortytwo/scheduler/src/heartbeat.ts.
   const hbPath = join(dirname(dbPath), 'scheduler.heartbeat');
   const root = process.cwd();

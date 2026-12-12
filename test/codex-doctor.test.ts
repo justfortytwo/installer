@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  runDoctorChecks, type CodexProbe, type CodexProject, type DoctorDeps,
+  defaultDoctorDeps, runDoctorChecks, type CodexProbe, type CodexProject, type DoctorDeps,
 } from '../src/commands/doctor.js';
 import { probeCodex } from '../src/codex-probe.js';
 import { InvalidRuntimeError, readRuntimeSafe } from '../src/agent-check.js';
-import { statusLines } from '../src/commands/status.js';
+import { runStatus, statusLines } from '../src/commands/status.js';
 import { runStart } from '../src/commands/start.js';
 import { planServices, SERVICES } from '../src/runtime.js';
 import { fakeCodexPids, makeFakeCodex } from './helpers/codex.js';
@@ -336,6 +336,21 @@ describe('fortytwo start', () => {
     process.chdir(cwd0);
     if (inherited === undefined) delete process.env['FORTYTWO_RUNTIME']; else process.env['FORTYTWO_RUNTIME'] = inherited;
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('doctor reports an unreadable .env as the runtime failure instead of throwing', async () => {
+    mkdirSync(join(dir, '.env'));
+    const { results, ok } = await runDoctorChecks(defaultDoctorDeps());
+    expect(ok).toBe(false);
+    const row = results.find((r) => r.name === 'runtime')!;
+    expect(row).toMatchObject({ ok: false, required: true });
+    expect(row.detail).toMatch(/^cannot read \.env: EISDIR/);
+  });
+
+  it('status shows an unreadable .env in its Runtime row instead of throwing', async () => {
+    mkdirSync(join(dir, '.env'));
+    expect(await runStatus([])).toBe(3);
+    expect(out).toMatch(/Runtime\s+unreadable \(EISDIR/);
   });
 
   it('refuses an unreadable .env with exit 1', async () => {
