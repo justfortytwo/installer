@@ -189,11 +189,27 @@ export function mergeCodexConfig(existing: string, block: string): string {
     }
   }
 
+  // Keys without a table header after an old block belonged to the block's last
+  // table; moving them above the block would change their meaning.
+  for (let i = 0; i < after.length; i++) {
+    const text = after[i] as string;
+    if (text.trim() === '' || text.trim().startsWith('#')) continue;
+    if (!text.trim().startsWith('[')) {
+      throw new Error(
+        `${CODEX_CONFIG_FILE} line ${(last ?? 0) + i + 2} (${text.trim()}) follows the managed block without a table header, so it cannot be moved safely. Move it above the block or under a [table] header and re-run; the file was left untouched.`,
+      );
+    }
+    break;
+  }
+
   const head = before.join('\n').trimEnd();
   const tail = after.join('\n').replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
   const ownerText = [head, tail].filter((p) => p !== '').join('\n\n');
   const body = block.replace(/\s+$/, '') + '\n';
-  return ownerText === '' ? body : ownerText + '\n\n' + body;
+  const merged = ownerText === '' ? body : ownerText + '\n\n' + body;
+  // An owner file that uses CRLF throughout keeps CRLF.
+  const crlf = (existing.match(/\r\n/g) ?? []).length;
+  return crlf > 0 && crlf === (existing.match(/\n/g) ?? []).length ? merged.replace(/\r?\n/g, '\r\n') : merged;
 }
 
 function refuseSymlink(path: string): void {

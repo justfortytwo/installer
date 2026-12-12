@@ -1,5 +1,5 @@
 // Tests for the managed fortytwo block in the project's .codex/config.toml.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -119,15 +119,39 @@ describe('mergeCodexConfig', () => {
 
   it('moves the block to the end when owner text follows it', () => {
     const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
-    const out = mergeCodexConfig('a = 1\n\n' + old + '\nb = 2\n\n[t]\nc = 3\n', block);
-    expect(out).toBe('a = 1\n\nb = 2\n\n[t]\nc = 3\n\n' + block);
+    const out = mergeCodexConfig('a = 1\n\n' + old + '\n[u]\nb = 2\n\n[t]\nc = 3\n', block);
+    expect(out).toBe('a = 1\n\n[u]\nb = 2\n\n[t]\nc = 3\n\n' + block);
+  });
+
+  it('throws on headerless owner keys after an existing block, naming the line', () => {
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    const n = old.split('\n').length - 1;
+    expect(() => mergeCodexConfig('a = 1\n\n' + old + '\n# note\n\nb = 2\n', block)).toThrow(
+      new RegExp(`line ${n + 6}\\b.*b = 2`, 's'),
+    );
+  });
+
+  it('still moves text after the block when it starts with a table header', () => {
+    const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
+    expect(mergeCodexConfig('a = 1\n\n' + old + '\n# note\n[t]\nb = 2\n', block)).toBe(
+      'a = 1\n\n# note\n[t]\nb = 2\n\n' + block,
+    );
+    expect(mergeCodexConfig(old + '\n\n# only a comment\n', block)).toBe('# only a comment\n\n' + block);
+  });
+
+  it('writes the block with CRLF when the owner text uses CRLF throughout', () => {
+    const crlf = (t: string) => t.replace(/\n/g, '\r\n');
+    const once = mergeCodexConfig('a = 1\r\nb = 2\r\n', block);
+    expect(once).toBe(crlf('a = 1\nb = 2\n\n' + block));
+    expect(mergeCodexConfig(once, block)).toBe(once);
+    expect(mergeCodexConfig('a = 1\nb = 2\n', block)).not.toContain('\r');
   });
 
   it('is idempotent', () => {
     const once = mergeCodexConfig('model = "x"\n', block);
     expect(mergeCodexConfig(once, block)).toBe(once);
     const old = codexMcpBlock({ mcpServers: { 'fortytwo-old': { command: 'o' } } });
-    const moved = mergeCodexConfig('a = 1\n\n' + old + '\nb = 2\n', block);
+    const moved = mergeCodexConfig('a = 1\n\n' + old + '\n[u]\nb = 2\n', block);
     expect(mergeCodexConfig(moved, block)).toBe(moved);
   });
 
@@ -225,6 +249,18 @@ describe('syncCodexConfig', () => {
     writeFileSync(file(), owner);
     expect(() => syncCodexConfig(root)).toThrow();
     expect(readFileSync(file(), 'utf8')).toBe(owner);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the owner file mode, creates new files 0600, leaves no temp file', () => {
+    writeFileSync(join(root, '.mcp.json'), JSON.stringify(MCP));
+    syncCodexConfig(root);
+    expect(statSync(file()).mode & 0o777).toBe(0o600);
+    chmodSync(file(), 0o640);
+    writeFileSync(file(), 'model = "x"\n', { mode: 0o640 });
+    chmodSync(file(), 0o640);
+    syncCodexConfig(root);
+    expect(statSync(file()).mode & 0o777).toBe(0o640);
+    expect(readdirSync(join(root, '.codex'))).toEqual(['config.toml']);
   });
 
   it('refuses a symlinked config.toml and a symlinked .codex', () => {
