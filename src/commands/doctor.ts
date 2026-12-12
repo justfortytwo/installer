@@ -17,7 +17,7 @@ import {
   loadGate, loadMemory, readInstalledVersion, readSelfCompatRanges, siblingHasBin,
   satisfiesRange, fetchOllamaModels, readMigrationState, type MigrationState,
 } from '../engine.js';
-import { gateState, expectedCodexGateHook, MANIFEST_FILE, type GateState } from '../gate.js';
+import { gateState, gateTooOldForCodex, expectedCodexGateHook, GATE_PKG, MANIFEST_FILE, MIN_CODEX_GATE, type GateState } from '../gate.js';
 import type { AgentRuntime } from '../agent.js';
 import { RUNTIME_LABEL } from '../gate-carry.js';
 import { readRuntimeSafe, invalidRuntimeMessage, unreadableRuntimeMessage, InvalidRuntimeError } from '../agent-check.js';
@@ -316,6 +316,9 @@ async function checkCodexSafetyGate(deps: DoctorDeps, probe: CodexProbe, project
       return { name, ok: false, required: true, detail: `${ON_OTHER_ONLY('codex')} — the hook in .claude/settings.json applies to Claude Code only` };
     }
     return { name, ok: false, required: false, detail: 'off: nothing checks Codex tool calls before they run (optional; `fortytwo gate on` switches it on)' };
+  }
+  if (state.installed && state.version !== undefined && gateTooOldForCodex(state.version)) {
+    return { name, ok: false, required: true, detail: `the gate is OFF: ${GATE_PKG} ${state.version ?? '(unknown version)'} does not support Codex (needs >= ${MIN_CODEX_GATE}); run \`fortytwo update\`` };
   }
   if (probe.error) {
     return { name, ok: false, required: true, detail: `the gate is OFF or cannot be checked: ${probe.error}` };

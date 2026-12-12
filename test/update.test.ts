@@ -218,6 +218,30 @@ describe('performRollback', () => {
     expect(rec.err).toMatch(/no prior version set/);
   });
 
+  describe('on Codex with the gate on', () => {
+    const gatePin = (resolved: string): VersionPin => ({ name: '@justfortytwo/gate', range: '^1.0.0', resolved });
+    const withGate = (prevGate: string) => stateWith([...cur, gatePin('1.1.0')], [...prev, gatePin(prevGate)]);
+
+    it('refuses a rollback to a gate older than 1.1.0 before changing anything', async () => {
+      const { deps, rec } = fakeRollbackDeps({ state: withGate('1.0.2') });
+      deps.codexGateOn = () => true;
+      expect(await performRollback(deps)).toBe(1);
+      expect(rec.err).toBe('! rollback would install @justfortytwo/gate 1.0.2, which does not support Codex: run `fortytwo gate off` or `fortytwo runtime claude` first\n');
+      expect(rec.out).toBe('');
+      expect(rec.installed).toEqual([]);
+      expect(rec.recorded).toEqual([]);
+    });
+
+    it('allows a rollback to a gate that supports Codex, or when the gate is off / the runtime is claude', async () => {
+      for (const [prevGate, on] of [['1.1.0', true], ['1.0.2', false]] as const) {
+        const { deps, rec } = fakeRollbackDeps({ state: withGate(prevGate) });
+        deps.codexGateOn = () => on;
+        expect(await performRollback(deps)).toBe(0);
+        expect(rec.installed).toHaveLength(1);
+      }
+    });
+  });
+
   it('restores the previous set: installs it, records, doctor passes → 0', async () => {
     const { deps, rec } = fakeRollbackDeps({});
     expect(await performRollback(deps)).toBe(0);

@@ -32,6 +32,8 @@ import { reconcileOneiros, removeOneiros } from '../oneiros.js';
 import { reconcileSkills, skillsReport } from '../skills.js';
 import { AGENT_RUNTIME_ENV, readAgentRuntime, type AgentRuntime } from '../agent.js';
 import { applyRuntimeSurface } from '../surface.js';
+import { GATE_PKG, gateState, gateTooOldForCodex } from '../gate.js';
+import { readRuntimeSafe } from '../agent-check.js';
 import { migrateChatSafely, type MigrationResult } from '../transcript-migration.js';
 import {
   readProjectSetting, readMcpJson, writeMcpJson, DEFAULT_DB_PATH, DEFAULT_OLLAMA_BASE_URL, CLI_PACKAGE, cliInstallSpec,
@@ -110,6 +112,8 @@ export interface UpdateDeps {
 
 export interface RollbackDeps {
   readState: () => InstallState | null;
+  /** True when the install runs on Codex with the gate wired; omitted = false. */
+  codexGateOn?: () => boolean;
   install: (specs: string[]) => InstallResult;
   doctor: () => Promise<{ results: CheckResult[]; ok: boolean }>;
   record: (pins: VersionPin[]) => void;
@@ -262,6 +266,13 @@ export async function performRollback(deps: RollbackDeps): Promise<number> {
     return 2;
   }
   const target = state.previous;
+  // A gate without a Codex mode would leave Codex tool calls ungated while doctor
+  // still finds the hook: refuse before changing anything.
+  const previousGate = target.find((p) => p.name === GATE_PKG)?.resolved;
+  if (previousGate !== undefined && gateTooOldForCodex(previousGate) && deps.codexGateOn?.()) {
+    deps.err(`! rollback would install ${GATE_PKG} ${previousGate}, which does not support Codex: run \`fortytwo gate off\` or \`fortytwo runtime claude\` first\n`);
+    return 1;
+  }
   deps.out('rollback: restoring the previous set →\n' + target.map((p) => `  ${p.name}@${p.resolved}`).join('\n') + '\n');
 
   const res = deps.install(target.map((p) => `${p.name}@${p.resolved}`));
@@ -402,6 +413,10 @@ export async function runRollback(_argv: string[]): Promise<number> {
   const root = process.cwd();
   const deps: RollbackDeps = {
     readState: () => readState(root),
+    codexGateOn: () => {
+      const reading = readRuntimeSafe(root);
+      return 'runtime' in reading && reading.runtime === 'codex' && gateState(root, 'codex').hook !== null;
+    },
     install: (specs) => npmInstall(specs, root),
     doctor: () => runDoctorChecks(defaultDoctorDeps()),
     record: (pins) => { recordVersionSet(pins, root); },

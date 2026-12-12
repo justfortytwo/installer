@@ -279,6 +279,11 @@ describe('the gate on Codex: files', () => {
   };
   const hooks = (root: string) => JSON.parse(readFileSync(join(root, CODEX_HOOKS_FILE), 'utf8'));
 
+  it('gateState on Codex carries the installed gate version', () => {
+    expect(gateState(project(true, '1.0.9'), 'codex').version).toBe('1.0.9');
+    expect(gateState(project(true, '1.0.9')).version).toBeUndefined();
+  });
+
   it('refuses a gate older than MIN_CODEX_GATE and writes nothing', () => {
     const root = project(true, '1.0.9');
     expect(() => enableGate(root, 'codex')).toThrow(/1\.0\.9.*1\.1\.0/);
@@ -291,7 +296,7 @@ describe('the gate on Codex: files', () => {
     expect(enableGate(root, 'codex')).toEqual({ changed: true, created: [MANIFEST_FILE, ALLOWLIST_FILE] });
     expect(hooks(root)).toEqual({ hooks: { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: cmd }] }] } });
     expect(existsSync(join(root, SETTINGS_FILE))).toBe(false);
-    expect(gateState(root, 'codex')).toEqual({ hook: cmd, installed: true, manifest: true, allowlist: true, stale: false, patchTier: true });
+    expect(gateState(root, 'codex')).toEqual({ hook: cmd, installed: true, manifest: true, allowlist: true, stale: false, patchTier: true, version: MIN_CODEX_GATE });
     expect(enableGate(root, 'codex')).toEqual({ changed: false, created: [] });
     expect(disableGate(root, 'codex')).toEqual({ changed: true, created: [] });
     expect(hooks(root)).toEqual({});

@@ -258,6 +258,13 @@ export interface GateState {
   stale?: boolean;
   /** Codex only: the manifest has an `"apply_patch"` line, so Codex file edits get their own tier. */
   patchTier?: boolean;
+  /** Codex only: the installed @justfortytwo/gate version (null when unknown); below MIN_CODEX_GATE it has no Codex mode. */
+  version?: string | null;
+}
+
+/** True when this gate version cannot run as a Codex hook (null = unknown = no). */
+export function gateTooOldForCodex(version: string | null): boolean {
+  return version === null || compareSemver(version, MIN_CODEX_GATE) < 0;
 }
 
 export function gateState(root: string, runtime: AgentRuntime = 'claude'): GateState {
@@ -271,6 +278,7 @@ export function gateState(root: string, runtime: AgentRuntime = 'claude'): GateS
   if (runtime === 'codex') {
     state.stale = false;
     state.patchTier = state.manifest && manifestHasPatchTier(root);
+    state.version = readInstalledVersion(GATE_PKG, root);
   }
   try {
     if (runtime === 'codex') {
@@ -348,7 +356,7 @@ export function enableGate(root: string, runtime: AgentRuntime = 'claude'): Gate
  */
 function enableCodexGate(root: string, gateDir: string): GateChange {
   const version = readInstalledVersion(GATE_PKG, root);
-  if (version === null || compareSemver(version, MIN_CODEX_GATE) < 0) {
+  if (gateTooOldForCodex(version)) {
     throw new Error(`${GATE_PKG} ${version ?? '(unknown version)'} is too old for Codex: it needs ${MIN_CODEX_GATE} or later (run \`fortytwo update\`)`);
   }
   const hooks = readCodexHooks(root);

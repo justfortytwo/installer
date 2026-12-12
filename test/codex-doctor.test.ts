@@ -173,6 +173,15 @@ describe('doctor on Codex: one test per check', () => {
       expect(r.by['safety gate']!.detail).toBe('the gate is OFF on Codex: it is switched on for Claude Code only; run `fortytwo gate on` — the hook in .claude/settings.json applies to Claude Code only');
       expect(r.ok).toBe(false);
     });
+    it('a wired gate older than 1.1.0 is a required failure that points at `fortytwo update`', async () => {
+      const d = await gateFail({ gate: () => wiredGate({ version: '1.0.2' }) });
+      expect(d).toBe('the gate is OFF: @justfortytwo/gate 1.0.2 does not support Codex (needs >= 1.1.0); run `fortytwo update`');
+      expect((await run({ gate: () => wiredGate({ version: '1.1.0' }) })).by['safety gate']!.ok).toBe(true);
+    });
+    it('a wired gate whose package is missing is a required failure', async () => {
+      const d = await gateFail({ gate: () => wiredGate({ installed: false, version: null }) });
+      expect(d).toMatch(/^the gate is OFF: .*@justfortytwo\/gate is not installed.*; run `fortytwo gate on`$/);
+    });
     it('an unreadable gate state (broken .codex/hooks.json) is a required failure', async () => {
       const d = await gateFail({ gate: () => wiredGate({ hook: null, error: 'Unexpected token in hooks.json' }) });
       expect(d).toBe('the gate is OFF or cannot be checked: Unexpected token in hooks.json');
