@@ -111,6 +111,26 @@ describe('trustCodexProject', () => {
     expect(fakeState().hooks).toBeUndefined();
   });
 
+  it('with writeProjectTrust false, never trusts a project Codex does not trust', async () => {
+    writeFileSync(join(home, 'config.toml'), 'model = "x"\n');
+    hooksFile([GATE_CMD(root)]);
+    const report = await trustCodexProject(root, ours(), deps(), { writeProjectTrust: false });
+    expect(report).toEqual<TrustReport>({
+      projectTrusted: false, wroteProject: false, hooksTrusted: [], hooksListed: [], backup: null,
+      userConfig: join(home, 'config.toml'),
+    });
+    expect(existsSync(state)).toBe(false);
+    expect(readdirSync(home).filter((f) => f.includes('fortytwo-backup'))).toEqual([]);
+  });
+
+  it('with writeProjectTrust false, still re-trusts the exact gate hook of a trusted project', async () => {
+    hooksFile([GATE_CMD(root)]);
+    await trustCodexProject(root, ours(), deps());
+    hooksFile([GATE_CMD(join(root, 'moved'))]);
+    const report = await trustCodexProject(root, { command: GATE_CMD(join(root, 'moved')) }, deps(), { writeProjectTrust: false });
+    expect(report).toMatchObject({ projectTrusted: true, wroteProject: false, hooksTrusted: [keyOf(0)], hooksListed: [keyOf(0)] });
+  });
+
   it('fails when the expected hook is not listed', async () => {
     hooksFile(['echo hi']);
     const err = await failure(trustCodexProject(root, ours(), deps()));
