@@ -16,7 +16,7 @@ import type { Readable, Writable } from 'node:stream';
 import { readSelfVersion } from './engine.js';
 
 export interface CodexDeps {
-  /** Executable to run; defaults to `CODEX_BIN` from `env`, then `codex`. */
+  /** Executable to run; defaults to `CODEX_BIN` from `env` (blank = unset), then `codex` (see codexBin). */
   bin?: string;
   env?: NodeJS.ProcessEnv;
   /** Covers the whole `withCodex` call (spawn, handshake and `fn`). Default 15000. */
@@ -48,6 +48,11 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
 }
 
+/** The executable to run: `deps.bin`, else `CODEX_BIN` from `env` (trimmed; blank = unset), else `codex`. Shared with the probe. */
+export function codexBin(deps: Pick<CodexDeps, 'bin'>, env: NodeJS.ProcessEnv): string {
+  return deps.bin?.trim() || env.CODEX_BIN?.trim() || 'codex';
+}
+
 /** Spawns `<bin> app-server` with cwd=root, does initialize/initialized, runs fn, always kills the child. */
 export function withCodex<T>(
   root: string,
@@ -55,7 +60,7 @@ export function withCodex<T>(
   deps: CodexDeps = {},
 ): Promise<T> {
   const env = deps.env ?? process.env;
-  const bin = deps.bin || env.CODEX_BIN || 'codex';
+  const bin = codexBin(deps, env);
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   return new Promise<T>((resolve, reject) => {

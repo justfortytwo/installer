@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   CodexUnavailableError,
   backupUserConfig,
+  codexBin,
   codexUserConfigPath,
   listHooks,
   readEffectiveConfig,
@@ -134,6 +135,22 @@ describe('withCodex failures', () => {
       env: env({ CODEX_BIN: '', PATH: `${pathDir}:/usr/bin:/bin` }),
     });
     expect(res.hooks).toEqual([]);
+  });
+
+  it('treats a whitespace-only CODEX_BIN as unset too, and trims a set one (same rule as the probe)', async () => {
+    const pathDir = join(dir, 'path-bin');
+    mkdirSync(pathDir);
+    writeFileSync(join(pathDir, 'codex'), readFileSync(bin));
+    chmodSync(join(pathDir, 'codex'), 0o755);
+    const res = await withCodex(root, (s) => listHooks(s, root), {
+      env: env({ CODEX_BIN: '   ', PATH: `${pathDir}:/usr/bin:/bin` }),
+    });
+    expect(res.hooks).toEqual([]);
+    const trimmed = await withCodex(root, (s) => listHooks(s, root), { env: env({ CODEX_BIN: ` ${bin} ` }) });
+    expect(trimmed.hooks).toEqual([]);
+    expect(codexBin({}, { CODEX_BIN: ' \t' })).toBe('codex');
+    expect(codexBin({}, { CODEX_BIN: ' /x/codex ' })).toBe('/x/codex');
+    expect(codexBin({ bin: '/b' }, { CODEX_BIN: '/x' })).toBe('/b');
   });
 
   it('turns a synchronous spawn failure into CodexUnavailableError', async () => {

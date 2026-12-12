@@ -12,7 +12,7 @@ import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { CODEX_MCP_SERVERS } from './codex-config.js';
 import {
-  listHooks, readEffectiveConfig, withCodex, type CodexDeps, type CodexHook,
+  codexBin, listHooks, readEffectiveConfig, withCodex, type CodexDeps, type CodexHook,
 } from './codex-app-server.js';
 import { CODEX_HOOKS_FILE } from './gate.js';
 
@@ -84,7 +84,7 @@ function commandNamesGate(command: string): boolean {
 /** Probe Codex for the project in `root`. `deps` (bin, env, timeout) as for withCodex. */
 export async function probeCodex(root: string, deps: CodexDeps = {}): Promise<CodexProbe> {
   const env = deps.env ?? process.env;
-  const bin = deps.bin || env['CODEX_BIN']?.trim() || 'codex';
+  const bin = codexBin(deps, env);
   const probe: CodexProbe = {
     version: null, loggedIn: null, projectTrusted: null, mcpServers: [], gateHooks: [], hookErrors: [],
   };
