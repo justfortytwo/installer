@@ -207,7 +207,8 @@ export async function runGate(argv: string[]): Promise<number> {
     disable: () => disableGate(root, runtime),
     running: () => liveRuntime(root) !== null,
     runtime,
-    trust: () => trustCodexProject(root, expectedCodexGateHook(root)),
+    // `gate on` is the owner asking: it may trust the project itself.
+    trust: () => trustCodexProject(root, expectedCodexGateHook(root), {}, { writeProjectTrust: true }),
     out: (s) => { process.stdout.write(s); },
     err: (s) => { process.stderr.write(s); },
   }, argv);

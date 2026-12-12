@@ -100,16 +100,17 @@ async function listGateHook(
 
 export interface TrustOptions {
   /**
-   * Default true. False: a project Codex does not already trust stays
-   * untrusted (no write, no backup; hooks cannot be listed then). For
-   * unattended runs (`fortytwo update`) that must not re-grant trust the owner
-   * removed. A trusted project still gets its gate hook (re)trusted.
+   * Default false (fail closed): a project Codex does not already trust stays
+   * untrusted (no write, no backup; hooks cannot be listed then), so no run
+   * re-grants trust the owner removed unless its caller opts in with true
+   * (e.g. `fortytwo gate on`). A trusted project still gets its gate hook
+   * (re)trusted either way.
    */
   writeProjectTrust?: boolean;
 }
 
 /**
- * Trusts the project, then the gate hook whose command is exactly
+ * Trusts the project (only with `opts.writeProjectTrust`), then the gate hook whose command is exactly
  * `expected.command` (gate.ts expectedCodexGateHook) when it is untrusted or
  * modified; re-lists and throws unless that hook is trusted and enabled.
  * `expected` null (gate not wired): project trust only, no hook is trusted.
@@ -120,7 +121,7 @@ export function trustCodexProject(
   deps: CodexDeps = {},
   opts: TrustOptions = {},
 ): Promise<TrustReport> {
-  const writeProjectTrust = opts.writeProjectTrust ?? true;
+  const writeProjectTrust = opts.writeProjectTrust ?? false;
   const env = deps.env ?? process.env;
   const realRoot = realpathSync(root);
   const report: TrustReport = {
