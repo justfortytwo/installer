@@ -18,7 +18,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import type { Identity, Answers } from './state.js';
 import { findSiblingDir } from './engine.js';
 import type { AgentRuntime } from './agent.js';
-import { MANAGED_MARKER } from './skills.js';
+import { MANAGED_MARKER, throughSymlink } from './skills.js';
 
 /** Maps each persona template to an output path + render mode. */
 export interface PersonaFile {
@@ -81,9 +81,9 @@ export interface RenderResult {
 const CLAUDE_BOOT = 'CLAUDE.md';
 const CODEX_BOOT = 'AGENTS.md';
 
-/** True when `path` exists as a symlink itself (also a dangling one). */
-function isSymlink(path: string): boolean {
-  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
+/** True when `path` exists and is a regular file (not a directory, symlink or other). */
+function isRegularFile(path: string): boolean {
+  try { return lstatSync(path).isFile(); } catch { return false; }
 }
 
 /** A `{{key}}` reference in a persona template (the key is group 1). */
@@ -177,9 +177,20 @@ export function renderPersona(identity: Identity, opts: RenderOptions = {}): Ren
   const skipped: string[] = [];
   const foreign: string[] = [];
   const runtime = opts.runtime ?? 'claude';
+  const outputOf = (f: PersonaFile): string =>
+    runtime === 'codex' ? (f.outputs?.codex ?? (f.output === CLAUDE_BOOT ? CODEX_BOOT : f.output)) : f.output;
+  if (runtime === 'codex') {
+    // Fail before writing anything: two entries on one path would silently overwrite each other.
+    const seen = new Set<string>();
+    for (const f of files) {
+      const p = resolve(root, outputOf(f));
+      if (seen.has(p)) throw new Error(`renderPersona: two persona files resolve to the same output: ${outputOf(f)}`);
+      seen.add(p);
+    }
+  }
+  const bootPath = resolve(root, CODEX_BOOT);
   for (const f of files) {
-    const isBoot = runtime === 'codex' && f.output === CLAUDE_BOOT;
-    const output = runtime === 'codex' ? (f.outputs?.codex ?? (isBoot ? CODEX_BOOT : f.output)) : f.output;
+    const output = outputOf(f);
     // Defense-in-depth: even though the manifest ships in the trusted persona
     // package, never let an output/template path escape its root via `..`.
     const outPath = resolve(root, output);
@@ -190,9 +201,11 @@ export function renderPersona(identity: Identity, opts: RenderOptions = {}): Ren
       skipped.push(output);
       continue;
     }
-    // The owner may keep their own AGENTS.md: only a file we wrote (marker) is ours to rewrite.
-    if (isBoot && f.mode === 'managed' && (isSymlink(outPath) ||
-        (existsSync(outPath) && !readFileSync(outPath, 'utf8').includes(MANAGED_MARKER)))) {
+    // The owner may keep their own AGENTS.md, so the guard keys on the resolved path, whatever entry produced it.
+    const isBoot = runtime === 'codex' && outPath === bootPath;
+    // `includes` is enough: a file fortytwo wrote always carries the marker; an owner file that quotes it counts as ours (same rule as skills).
+    if (isBoot && f.mode === 'managed' && (throughSymlink(root, outPath) ||
+        (existsSync(outPath) && !(isRegularFile(outPath) && readFileSync(outPath, 'utf8').includes(MANAGED_MARKER))))) {
       foreign.push(output);
       continue;
     }

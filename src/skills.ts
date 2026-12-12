@@ -97,7 +97,7 @@ export function reconcileSkills(root: string, personaPackageDir?: string, runtim
  * containment check cannot see these: a link inside `.claude/skills` would
  * redirect the write to wherever it points.
  */
-function throughSymlink(root: string, target: string): boolean {
+export function throughSymlink(root: string, target: string): boolean {
   let current = root;
   for (const part of relative(root, target).split(sep)) {
     current = join(current, part);

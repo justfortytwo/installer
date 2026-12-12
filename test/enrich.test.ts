@@ -181,6 +181,7 @@ describe('renderReport', () => {
   const kept: EnrichRender = {
     written: ['CLAUDE.md'],
     skipped: ['context/SOUL.md', 'context/memory/owner-profile.md', 'context/rules/APPROVED.md'],
+    foreign: [],
     changed: [],
   };
 
@@ -202,7 +203,7 @@ describe('renderReport', () => {
   });
 
   it('flags a key no template uses, and says nothing for a regenerated file', () => {
-    const regenerated: EnrichRender = { written: ['CLAUDE.md', 'context/memory/owner-profile.md'], skipped: [], changed: ['context/memory/owner-profile.md'] };
+    const regenerated: EnrichRender = { written: ['CLAUDE.md', 'context/memory/owner-profile.md'], skipped: [], foreign: [], changed: ['context/memory/owner-profile.md'] };
     expect(renderReport(regenerated, refs, ['owner_email', 'owner_x'])).toEqual([
       '✓ persona files updated: context/memory/owner-profile.md',
       '  owner_x: saved in .fortytwo/identity.json only (by design, no persona file shows it)',
@@ -257,7 +258,7 @@ describe('performEnrich', () => {
       fields: () => FIELDS,
       render: (): EnrichRender => {
         renders++;
-        return { written: ['CLAUDE.md'], skipped: ['context/SOUL.md', 'context/rules/APPROVED.md'], changed: [] };
+        return { written: ['CLAUDE.md'], skipped: ['context/SOUL.md', 'context/rules/APPROVED.md'], foreign: [], changed: [] };
       },
       templateRefs: () => [
         { output: 'CLAUDE.md', mode: 'managed', keys: ['agent_name'] },
@@ -305,7 +306,7 @@ describe('performEnrich', () => {
     let rendered: Identity | null = null;
     const r = await performEnrich(deps({
       readIdentity: () => identity({ agent_name: 'Ada' }),
-      render: (i) => { rendered = i; return { written: [], skipped: [], changed: [] }; },
+      render: (i) => { rendered = i; return { written: [], skipped: [], foreign: [], changed: [] }; },
     }), {});
     expect(r).toBe(0);
     expect(rendered!.answers).toEqual({ agent_name: 'Ada', owner_email: '', owner_bio_short: '', owner_interests: [] });

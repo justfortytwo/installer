@@ -149,9 +149,12 @@ describe('reconcileSkills on Codex', () => {
 
   it('does not touch .claude/skills files when installing for Codex', () => {
     const root = tmp();
-    reconcileSkills(root, persona());
+    const mine = SHIPPED.replace('v1', 'older managed copy');
+    mkdirSync(dirname(join(root, OUT)), { recursive: true });
+    writeFileSync(join(root, OUT), mine);
     reconcileSkills(root, persona(), 'codex');
-    expect(readFileSync(join(root, OUT), 'utf8')).toBe(SHIPPED);
+    expect(readFileSync(join(root, OUT), 'utf8')).toBe(mine);
+    expect(readFileSync(join(root, COUT), 'utf8')).toBe(SHIPPED);
   });
 
   it('report names .agents/skills on Codex', () => {

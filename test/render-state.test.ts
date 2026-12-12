@@ -225,13 +225,71 @@ describe('renderPersona — Codex runtime', () => {
     expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f }))).toThrow(/escapes project root/);
   });
 
-  it('does not touch the Claude boot file, and the Claude render leaves AGENTS.md alone', () => {
+  it('keeps the two runtimes apart: each render writes only its own boot file', () => {
+    renderPersona(identity(), opts(tplWith('# codex {{agent_name}}')));
+    const codexText = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+    expect(existsSync(join(dir, 'CLAUDE.md'))).toBe(false);
+    renderPersona(identity({ agent_name: 'Nova' }), { root: dir, files, templatesDir: tplWith('# claude {{agent_name}}') });
+    expect(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')).toBe('# claude Nova');
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe(codexText);
     writeFileSync(join(dir, 'CLAUDE.md'), 'claude mine');
-    renderPersona(identity(), opts(tplWith('# x')));
+    renderPersona(identity(), opts(tplWith('# again')));
     expect(readFileSync(join(dir, 'CLAUDE.md'), 'utf8')).toBe('claude mine');
-    const r = renderPersona(identity(), { root: dir, files, templatesDir: tplWith('# {{agent_name}}') });
-    expect(r.foreign).toEqual([]);
-    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain('Managed by fortytwo');
+  });
+
+  it('guards the RESOLVED boot path: an entry mapped to AGENTS.md via outputs.codex', () => {
+    writeFileSync(join(dir, 'AGENTS.md'), 'mine\n');
+    const f: PersonaFile[] = [{ template: 'CLAUDE.md.tmpl', output: 'X.md', mode: 'managed', outputs: { codex: 'AGENTS.md' } }];
+    const r = renderPersona(identity(), opts(tplWith('# x'), { files: f }));
+    expect(r.foreign).toEqual(['AGENTS.md']);
+    expect(r.written).toEqual([]);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('mine\n');
+  });
+
+  it('guards a plain output: AGENTS.md entry, and still marks the file it writes', () => {
+    const f: PersonaFile[] = [{ template: 'CLAUDE.md.tmpl', output: 'AGENTS.md', mode: 'managed' }];
+    writeFileSync(join(dir, 'AGENTS.md'), 'mine\n');
+    expect(renderPersona(identity(), opts(tplWith('# x'), { files: f })).foreign).toEqual(['AGENTS.md']);
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toBe('mine\n');
+    rmSync(join(dir, 'AGENTS.md'));
+    renderPersona(identity(), opts(tplWith('# x'), { files: f }));
+    expect(readFileSync(join(dir, 'AGENTS.md'), 'utf8')).toContain(MARK);
+  });
+
+  it('throws before writing anything when two entries resolve to the same output', () => {
+    const f: PersonaFile[] = [
+      { template: 'OWNER.md.tmpl', output: 'context/OWNER.md', mode: 'captured' },
+      { template: 'CLAUDE.md.tmpl', output: 'CLAUDE.md', mode: 'managed' },
+      { template: 'CLAUDE.md.tmpl', output: 'AGENTS.md', mode: 'managed' },
+    ];
+    expect(() => renderPersona(identity(), opts(tplWith('# x'), { files: f })))
+      .toThrow('renderPersona: two persona files resolve to the same output: AGENTS.md');
+    expect(existsSync(join(dir, 'context'))).toBe(false);
+    expect(existsSync(join(dir, 'AGENTS.md'))).toBe(false);
+  });
+
+  it('does not reject the same two entries on Claude (they resolve to different files)', () => {
+    const f: PersonaFile[] = [
+      { template: 'CLAUDE.md.tmpl', output: 'CLAUDE.md', mode: 'managed' },
+      { template: 'CLAUDE.md.tmpl', output: 'AGENTS.md', mode: 'managed' },
+    ];
+    expect(renderPersona(identity(), { root: dir, files: f, templatesDir: tplWith('# x') }).written.sort()).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  });
+
+  it('treats a directory named AGENTS.md as foreign, without throwing', () => {
+    mkdirSync(join(dir, 'AGENTS.md'));
+    const r = renderPersona(identity(), opts(tplWith('# x')));
+    expect(r.foreign).toEqual(['AGENTS.md']);
+    expect(r.written).not.toContain('AGENTS.md');
+  });
+
+  it('treats a symlink to a regular marked file as foreign', () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'ft-el-'));
+    writeFileSync(join(elsewhere, 'real.md'), `old ${MARK}`);
+    symlinkSync(join(elsewhere, 'real.md'), join(dir, 'AGENTS.md'));
+    expect(renderPersona(identity(), opts(tplWith('# x'))).foreign).toEqual(['AGENTS.md']);
+    expect(readFileSync(join(elsewhere, 'real.md'), 'utf8')).toBe(`old ${MARK}`);
+    rmSync(elsewhere, { recursive: true, force: true });
   });
 
   it('Claude render reports an empty foreign list', () => {

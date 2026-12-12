@@ -250,7 +250,7 @@ function harness(opts: {
     readIdentity: () => identity,
     writeIdentity: (i) => { identity = i; },
     fields: () => FIELDS,
-    render: () => { h.renders++; return { written: ['CLAUDE.md'], skipped: ['context/PROFILE.md'] }; },
+    render: () => { h.renders++; return { written: ['CLAUDE.md'], skipped: ['context/PROFILE.md'], foreign: [] }; },
     memory: async () => {
       if (opts.memory === 'open-throws') throw new Error('native module mismatch');
       return opts.memory === 'unavailable' ? { unavailable: 'memory is not installed' } : memory;
