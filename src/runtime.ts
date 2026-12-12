@@ -86,7 +86,7 @@ export function planServices(
       bin = undefined;
     }
     if (runtime === 'codex' && !(Array.isArray(runtimes) && runtimes.includes('codex'))) {
-      skipped.push({ name: spec.name, reason: `${spec.pkg} does not support the codex runtime yet (run \`fortytwo update\`)` });
+      skipped.push({ name: spec.name, reason: `${spec.pkg} does not support the codex runtime yet (needs a later Fortytwo release)` });
       continue;
     }
     const rel = typeof bin === 'string' ? bin : (bin as Record<string, unknown> | undefined)?.[spec.bin];

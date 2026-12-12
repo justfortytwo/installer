@@ -177,7 +177,8 @@ fortytwo gate        # show the state
 fortytwo gate off    # remove it again
 ```
 
-`gate on` adds the gate's `PreToolUse` hook to `.claude/settings.json` (your other
+`gate on` adds the gate's `PreToolUse` hook to `.claude/settings.json` (on Codex
+the hook file is `.codex/hooks.json`, see [Codex](#codex)) (your other
 settings and hooks are kept) and, when they are missing, writes two files that are
 yours to tune and are never overwritten:
 
@@ -220,6 +221,19 @@ fortytwo drives one agent runtime per install: Claude Code (the default) or
 OpenAI Codex CLI. Codex needs the `codex` command on your `PATH` (or `CODEX_BIN`
 pointing at it) and a `codex login`.
 
+### Start on Codex
+
+1. Install Codex CLI and run `codex login`.
+2. `fortytwo init --runtime codex` in a new directory, or `fortytwo runtime codex`
+   in an existing install.
+3. Optional: `fortytwo gate on` (see [The gate on Codex](#the-gate-on-codex)).
+4. `fortytwo doctor`.
+
+With this release, `fortytwo start` on Codex has nothing to run: the Telegram
+bridge and the scheduler do not declare Codex support yet (see
+[What differs on Codex](#what-differs-on-codex)). Memory and the persona work in
+a Codex session you open yourself in the project.
+
 ### Choosing the runtime
 
 ```sh
@@ -229,8 +243,15 @@ fortytwo runtime claude           # switch back (or: fortytwo runtime codex)
 ```
 
 The choice is saved as `FORTYTWO_RUNTIME` in `.env`. A value set in the shell
-overrides `.env` for commands run there. Switch with `fortytwo runtime`, not by
-running `init` again. Restart Fortytwo after a switch.
+overrides `.env` for commands run there. Switch an existing install with
+`fortytwo runtime`: running `init` again asks every question again. Restart
+Fortytwo after a switch.
+
+`fortytwo runtime claude` saves the choice, writes `CLAUDE.md` again and installs
+the skills in `.claude/skills`, and moves the Oneiros checkpoint back. It leaves
+the Codex files where they are: `.codex/` (its `config.toml` may hold secrets),
+`.agents/skills/`, `AGENTS.md`, and the trust entries in your user Codex config.
+Remove them yourself if you do not want them.
 
 ### What is written where
 
@@ -252,8 +273,10 @@ generated from it and rewritten by `init`, `update` and `fortytwo runtime
 codex`. Your own text outside the block is kept. Some layouts of your own
 `.codex/config.toml` are refused with a line number instead of being changed.
 The block copies the env values of `.mcp.json`, so `.codex/config.toml` can hold
-the same secrets: keep `.codex/` out of git. The installer does not edit
-`.gitignore`; add `.codex/` yourself.
+the same secrets, so a new `.codex/config.toml` is created readable by you only
+(mode 0600; an existing file keeps its mode). Keep `.codex/` out of git. The
+installer does not edit `.gitignore`; add `.codex/` yourself. The shipped gate
+manifest guards `.codex/` like `.claude/policy/`.
 
 ### Trust
 
@@ -262,8 +285,8 @@ skips a hook that is untrusted or has changed since it was trusted. So `init`,
 `fortytwo runtime codex` and `fortytwo gate on` ask Codex (through `codex
 app-server`; the file is never edited by hand) to trust this project and the
 exact gate hook. The entries live in your user config, `~/.codex/config.toml`
-(or `$CODEX_HOME/config.toml`). Before the first write, the installer copies
-that file next to itself (`config.toml.fortytwo-backup-<time>`), once.
+(or `$CODEX_HOME/config.toml`). Before the first write, if that file exists, the
+installer copies it next to itself (`config.toml.fortytwo-backup-<time>`), once.
 
 `fortytwo update` never grants project trust. It only re-trusts the gate hook of
 a project Codex already trusts, and otherwise says what to run.
@@ -274,14 +297,19 @@ a project Codex already trusts, and otherwise says what to run.
 `@justfortytwo/gate` 1.1.0 or later. Only this project's exact hook is trusted;
 another hook that looks like the gate is not, and `gate on` refuses. Any change
 to the hook (for example after the project moves) makes Codex distrust it:
-run `fortytwo gate on` again. `fortytwo doctor` fails with "the gate is OFF"
-when the hook is missing, untrusted, changed, disabled or stale.
+run `fortytwo gate on` again.
+
+`fortytwo doctor` on a gate that was never switched on shows a warning (`off:
+nothing checks Codex tool calls before they run`). On a gate that is switched
+on, it fails with "the gate is OFF" when Codex does not list the hook, does not
+trust it, lists it as changed or disabled, or when the hook command is stale
+(the project moved), and when `.codex/hooks.json` cannot be read.
 
 The shipped `capabilities.toml` has an `"apply_patch" = "internal"` line, the
 tier of Codex file edits. A manifest without it holds every Codex file edit for
-approval; add the line to let edits inside the project through. A held call on
-Codex is denied and the session is frozen until you approve it; see the gate's
-README for the details.
+approval; add the line to let edits inside the project through. On Codex a held
+call is denied and the session stays blocked until you approve it; see the
+`@justfortytwo/gate` README.
 
 ### What differs on Codex
 
@@ -291,19 +319,22 @@ README for the details.
 - **Web search** is disabled in fortytwo runs. A Codex session you open by hand
   can still search, and the gate does not see it.
 - **Services.** `fortytwo start` on Codex skips a service whose package does not
-  declare `"fortytwo": { "runtimes": [..., "codex"] }` in its `package.json`.
-  Telegram and the scheduler run on Codex only from the versions that declare
-  it; `fortytwo update` installs them. With nothing to run, `start` exits 1.
+  declare `"fortytwo": { "runtimes": [..., "codex"] }` in its `package.json`
+  and says why (`does not support the codex runtime yet (needs a later Fortytwo
+  release)`). The Telegram bridge and the scheduler in this release do not
+  declare it, so on Codex `start` has nothing to run and exits 1. They will run
+  on Codex from a later Fortytwo release.
 
 ### `fortytwo doctor` on Codex
 
 Besides the engine checks, `doctor` reports: `codex` (runnable, version),
 `codex login`, `codex project trust`, `codex mcp servers` (`fortytwo-memory`, and
 `fortytwo-scheduler` when `.mcp.json` has it), `boot file` (`AGENTS.md` with the
-fortytwo marker), `oneiros` (a failure while it is still registered) and `web
-search` (information only). The `safety gate` check becomes required when the
-gate is on. `doctor` only reads: it never grants trust. An unreadable
-`FORTYTWO_RUNTIME` is a failure of its own, and `status` shows the runtime.
+fortytwo marker), `safety gate` (see above), `oneiros` (a failure while it is
+still registered) and `web search` (information only). `doctor` only reads: it
+never grants trust. A `FORTYTWO_RUNTIME` that is not `claude` or `codex`, or a
+`.env` that cannot be read, is a failure of its own, and `status` shows the
+runtime.
 
 ## Running as a service
 

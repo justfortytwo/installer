@@ -288,7 +288,7 @@ describe('planServices and fortytwo.runtimes', () => {
     pkg('@justfortytwo/scheduler', 'fortytwo-scheduler', { fortytwo: { runtimes: ['claude', 'codex'] } });
     const { run: ran, skipped } = planServices(dir, { TELEGRAM_BOT_TOKEN: 't' }, SERVICES, 'codex');
     expect(ran.map((s) => s.name)).toEqual(['scheduler']);
-    expect(skipped).toEqual([{ name: 'telegram', reason: '@justfortytwo/telegram does not support the codex runtime yet (run `fortytwo update`)' }]);
+    expect(skipped).toEqual([{ name: 'telegram', reason: '@justfortytwo/telegram does not support the codex runtime yet (needs a later Fortytwo release)' }]);
   });
 
   it('a missing or unparseable fortytwo.runtimes counts as claude only', () => {
